@@ -36,6 +36,12 @@ export function Navbar() {
                 Dashboard
               </Link>
               <Link
+                href="/reactor"
+                className={navLinkClass(pathname.startsWith('/reactor'))}
+              >
+                Reactor
+              </Link>
+              <Link
                 href="/profile"
                 className={navLinkClass(pathname === '/profile')}
               >

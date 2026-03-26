@@ -19,5 +19,12 @@ export default () => {
       typeof value.COOKIE_SECURE === 'boolean'
         ? value.COOKIE_SECURE
         : value.NODE_ENV === 'production',
+    mqtt: {
+      brokerUrl: value.MQTT_BROKER_URL,
+      clientId: value.MQTT_CLIENT_ID,
+    },
+    reactor: {
+      deviceId: value.REACTOR_DEVICE_ID,
+    },
   };
 };

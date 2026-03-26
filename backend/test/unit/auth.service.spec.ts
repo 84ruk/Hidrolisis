@@ -32,6 +32,7 @@ describe('AuthService', () => {
   const mockPrisma = {
     user: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
       findMany: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
@@ -88,13 +89,13 @@ describe('AuthService', () => {
 
   describe('login', () => {
     it('lanza UnauthorizedException si credenciales incorrectas', async () => {
-      mockPrisma.user.findUnique.mockResolvedValue(null);
+      mockPrisma.user.findFirst.mockResolvedValue(null);
 
       await expect(
         service.login({ email: 'nobody@test.com', password: 'wrong' }),
       ).rejects.toThrow(UnauthorizedException);
 
-      mockPrisma.user.findUnique.mockResolvedValue({
+      mockPrisma.user.findFirst.mockResolvedValue({
         id: '1',
         email: 'u@test.com',
         passwordHash: 'hash',
@@ -111,7 +112,7 @@ describe('AuthService', () => {
     });
 
     it('lanza ForbiddenException si usuario no ACTIVE', async () => {
-      mockPrisma.user.findUnique.mockResolvedValue({
+      mockPrisma.user.findFirst.mockResolvedValue({
         id: '1',
         email: 'u@test.com',
         passwordHash: 'hash',
@@ -142,6 +143,7 @@ describe('AuthService', () => {
       mockPrisma.user.findUnique.mockResolvedValue({
         id: 'user-1',
         refreshTokenHash: 'stored-hash',
+        status: UserStatus.ACTIVE,
       });
       const argon2 = require('argon2');
       jest.spyOn(argon2, 'verify').mockResolvedValue(false);

@@ -1,7 +1,8 @@
-# PostgreSQL para desarrollo (Fase 2+)
+# Servicios de desarrollo
 # Uso: docker compose up -d
-# Puerto 5433 en el host para no chocar con un PostgreSQL local en 5432.
-# Conexión: postgresql://postgres:postgres@localhost:5433/auth_db
+# PostgreSQL con TimescaleDB en puerto 5433
+# MQTT broker (Mosquitto) en puerto 1883
+# Conexión DB: postgresql://postgres:postgres@localhost:5433/auth_db
 
 services:
   db:
@@ -22,5 +23,38 @@ services:
       timeout: 5s
       retries: 5
 
+  reactor-db:
+    image: timescale/timescaledb:latest-pg16
+    container_name: reactor-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: reactor_db
+    ports:
+      - "5435:5432"
+    volumes:
+      - reactorpgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d reactor_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  mqtt:
+    image: eclipse-mosquitto:2
+    container_name: hacka-mqtt
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      - mqttdata:/mosquitto/data
+      - mqttlogs:/mosquitto/log
+
 volumes:
   pgdata:
+  reactorpgdata:
+  mqttdata:
+  mqttlogs:

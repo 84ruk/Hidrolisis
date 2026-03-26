@@ -13,6 +13,45 @@ enum Role {
   USER
 }
 
+// ──────────────────────────────────────────────
+// Reactor domain enums
+// ──────────────────────────────────────────────
+
+enum LotStatus {
+  IDLE
+  RUNNING
+  COMPLETED
+  ABORTED
+}
+
+enum ReactorState {
+  IDLE
+  PRECHECK
+  PREHEAT
+  STABILIZE
+  REACTION
+  INACTIVATION
+  COMPLETE
+  ALARM
+  MANUAL
+}
+
+enum AlarmType {
+  TEMP_SENSOR_FAIL
+  TEMP_OVER_LIMIT
+  PH_SENSOR_FAIL
+  PH_DOSE_LIMIT
+  TANK_EMPTY
+  EMERGENCY_STOP
+  RESTART_DURING_PROCESS
+  GENERIC
+}
+
+enum AlarmSeverity {
+  WARNING
+  CRITICAL
+}
+
 enum UserStatus {
   ACTIVE
   INACTIVE
@@ -41,4 +80,85 @@ model User {
   @@index([tenantId])
   @@index([status])
   @@map("users")
+}
+
+// ──────────────────────────────────────────────
+// Reactor domain models
+// ──────────────────────────────────────────────
+
+model ReactorRecipe {
+  id                      String   @id @default(cuid())
+  /// ID de la primera versión de esta receta. Null en v1.
+  baseId                  String?  @map("base_id")
+  version                 Int      @default(1)
+  /// Solo la versión más reciente de cada familia es true.
+  isLatest                Boolean  @default(true) @map("is_latest")
+  name                    String
+  targetTempC             Float    @map("target_temp_c")
+  pHMin                   Float    @map("ph_min")
+  pHMax                   Float    @map("ph_max")
+  reactionDurationMin     Int      @map("reaction_duration_min")
+  inactivationTempC       Float    @map("inactivation_temp_c")
+  inactivationDurationMin Int      @map("inactivation_duration_min")
+  createdAt               DateTime @default(now()) @map("created_at")
+
+  lots ReactorLot[]
+
+  @@index([baseId])
+  @@index([isLatest])
+  @@map("reactor_recipes")
+}
+
+model ReactorLot {
+  id          String    @id @default(cuid())
+  recipeId    String    @map("recipe_id")
+  status      LotStatus @default(IDLE)
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+  notes       String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  recipe    ReactorRecipe      @relation(fields: [recipeId], references: [id])
+  telemetry TelemetryReading[]
+  alarms    ReactorAlarm[]
+
+  @@index([status])
+  @@map("reactor_lots")
+}
+
+/// TimescaleDB hypertable — particionada por timestamp.
+/// La conversión a hypertable se aplica en la migración SQL raw.
+model TelemetryReading {
+  id           String       @id @default(cuid())
+  lotId        String?      @map("lot_id")
+  deviceId     String       @map("device_id")
+  timestamp    DateTime     @default(now())
+  tempC        Float?       @map("temp_c")
+  pH           Float?       @map("ph")
+  heaterOn     Boolean      @default(false) @map("heater_on")
+  pumpActive   Boolean      @default(false) @map("pump_active")
+  reactorState ReactorState @default(IDLE) @map("reactor_state")
+
+  lot ReactorLot? @relation(fields: [lotId], references: [id])
+
+  @@index([deviceId, timestamp])
+  @@index([lotId, timestamp])
+  @@map("telemetry_readings")
+}
+
+model ReactorAlarm {
+  id         String        @id @default(cuid())
+  lotId      String?       @map("lot_id")
+  deviceId   String        @map("device_id")
+  type       AlarmType     @default(GENERIC)
+  severity   AlarmSeverity @default(WARNING)
+  message    String
+  resolvedAt DateTime?     @map("resolved_at")
+  createdAt  DateTime      @default(now()) @map("created_at")
+
+  lot ReactorLot? @relation(fields: [lotId], references: [id])
+
+  @@index([deviceId, resolvedAt])
+  @@index([lotId])
+  @@map("reactor_alarms")
 }

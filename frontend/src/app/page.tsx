@@ -1,8 +1,13 @@
+'use client';
+
 import Link from 'next/link';
 import { PageContainer } from '@/components/layout/PageContainer';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui';
+import { useAuth } from '@/hooks/useAuth';
 
 export default function HomePage() {
+  const { user } = useAuth();
+
   return (
     <PageContainer>
       <div className="mx-auto max-w-2xl py-8 sm:py-12">
@@ -32,12 +37,14 @@ export default function HomePage() {
             >
               Registrarse
             </Link>
-            <Link
-              href="/dashboard"
-              className="inline-flex items-center justify-center gap-2 rounded-lg px-6 py-3 text-base font-medium text-slate-600 transition-colors hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)]"
-            >
-              Dashboard
-            </Link>
+            {user && (
+              <Link
+                href="/dashboard"
+                className="inline-flex items-center justify-center gap-2 rounded-lg px-6 py-3 text-base font-medium text-slate-600 transition-colors hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)]"
+              >
+                Dashboard
+              </Link>
+            )}
           </CardContent>
         </Card>
       </div>

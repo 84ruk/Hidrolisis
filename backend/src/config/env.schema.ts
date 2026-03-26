@@ -16,4 +16,7 @@ export const envSchema = Joi.object({
     .truthy('true')
     .falsy('false')
     .optional(),
+  MQTT_BROKER_URL: Joi.string().default('mqtt://localhost:1883'),
+  MQTT_CLIENT_ID: Joi.string().default('reactor-backend'),
+  REACTOR_DEVICE_ID: Joi.string().default('reactor-001'),
 });

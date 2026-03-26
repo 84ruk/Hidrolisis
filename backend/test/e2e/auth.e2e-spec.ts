@@ -47,7 +47,7 @@ describe('Auth (e2e)', () => {
       expect(res.body).toHaveProperty('accessToken');
       expect(res.body).toHaveProperty('refreshToken');
       expect(res.body.user).not.toHaveProperty('passwordHash');
-      const cookies = res.headers['set-cookie'] ?? [];
+      const cookies = (res.headers['set-cookie'] as unknown as string[]) ?? [];
       const cookieStr = cookies.join(';');
       expect(cookieStr).toContain('auth_access_token=');
       expect(cookieStr).toContain('auth_refresh_token=');
@@ -72,7 +72,7 @@ describe('Auth (e2e)', () => {
       expect(res.body.accessToken).toBeDefined();
       expect(res.body.refreshToken).toBeDefined();
       expect(res.body.user.email).toBe('login@test.com');
-      const cookies = res.headers['set-cookie'] ?? [];
+      const cookies = (res.headers['set-cookie'] as unknown as string[]) ?? [];
       const cookieStr = cookies.join(';');
       expect(cookieStr).toContain('auth_access_token=');
       expect(cookieStr).toContain('auth_refresh_token=');
@@ -150,7 +150,7 @@ describe('Auth (e2e)', () => {
         .send({})
         .expect(201);
 
-      const cookies = res.headers['set-cookie'] ?? [];
+      const cookies = (res.headers['set-cookie'] as unknown as string[]) ?? [];
       const cookieStr = cookies.join(';');
       expect(cookieStr).toContain('auth_access_token=');
       expect(cookieStr).toContain('auth_refresh_token=');
@@ -197,7 +197,7 @@ describe('Auth (e2e)', () => {
         .send({})
         .expect(201);
 
-      const cookies = res.headers['set-cookie'] ?? [];
+      const cookies = (res.headers['set-cookie'] as unknown as string[]) ?? [];
       const cookieStr = cookies.join(';');
       expect(cookieStr).toContain('auth_access_token=');
       expect(cookieStr).toContain('auth_refresh_token=');

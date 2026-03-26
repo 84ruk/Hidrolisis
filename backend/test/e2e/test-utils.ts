@@ -89,7 +89,7 @@ export async function loginWithCookies(
     .post('/auth/login')
     .send({ email, password })
     .expect(201);
-  const setCookies = res.headers['set-cookie'] as string[] | undefined;
+  const setCookies = res.headers['set-cookie'] as unknown as string[] | undefined;
   const accessCookie = extractCookie(setCookies, 'auth_access_token');
   const refreshCookie = extractCookie(setCookies, 'auth_refresh_token');
   const csrfCookie = extractCookie(setCookies, 'auth_csrf_token');
