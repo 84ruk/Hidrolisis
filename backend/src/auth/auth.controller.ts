@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -32,6 +33,7 @@ import {
   setCsrfCookie,
   REFRESH_TOKEN_COOKIE,
 } from './auth.cookies';
+import { getRequestMetadata } from '../audit/audit.utils';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -48,9 +50,14 @@ export class AuthController {
   @ApiResponse({ status: 409, description: 'Email ya registrado' })
   async register(
     @Body() dto: RegisterDto,
+    @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponse> {
-    const result = await this.authService.register(dto);
+    if (!this.config.get<boolean>('ALLOW_PUBLIC_REGISTRATION')) {
+      throw new ForbiddenException('Public registration is disabled');
+    }
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    const result = await this.authService.register(dto, { ipAddress, userAgent });
     setAuthCookies(res, this.config, {
       accessToken: result.accessToken,
       refreshToken: result.refreshToken,
@@ -66,9 +73,11 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Credenciales incorrectas' })
   async login(
     @Body() dto: LoginDto,
+    @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponse> {
-    const result = await this.authService.login(dto);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    const result = await this.authService.login(dto, { ipAddress, userAgent });
     setAuthCookies(res, this.config, {
       accessToken: result.accessToken,
       refreshToken: result.refreshToken,
@@ -91,7 +100,8 @@ export class AuthController {
       typeof req.cookies?.[REFRESH_TOKEN_COOKIE] === 'string'
         ? req.cookies[REFRESH_TOKEN_COOKIE]
         : undefined;
-    const result = await this.authService.refresh(dto, cookieToken);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    const result = await this.authService.refresh(dto, cookieToken, { ipAddress, userAgent });
     setAuthCookies(res, this.config, result);
     setCsrfCookie(res, this.config, createCsrfToken());
     return result;
@@ -110,7 +120,8 @@ export class AuthController {
       typeof req.cookies?.[REFRESH_TOKEN_COOKIE] === 'string'
         ? req.cookies[REFRESH_TOKEN_COOKIE]
         : undefined;
-    await this.authService.logout(dto, cookieToken);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.authService.logout(dto, cookieToken, { ipAddress, userAgent });
     clearAuthCookies(res, this.config);
     clearCsrfCookie(res, this.config);
     return { message: 'Logged out' };

@@ -14,6 +14,8 @@ import { useTelemetry } from '@/hooks/useTelemetry';
 import { getDevices, getTelemetry, getAlarms, getLots, resolveAlarm } from '@/lib/reactor';
 import type { TelemetryReading, Alarm, Lot } from '@/lib/reactor';
 import { useToast } from '@/context/ToastContext';
+import { useAuth } from '@/hooks/useAuth';
+import { canOperateReactor } from '@/lib/roles';
 
 const DEFAULT_DEVICE = process.env.NEXT_PUBLIC_REACTOR_DEVICE_ID ?? 'reactor-001';
 
@@ -28,6 +30,8 @@ export default function ReactorDashboardPage() {
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [initialSyncKey, setInitialSyncKey] = useState(0);
   const { error: toastError, success } = useToast();
+  const { user } = useAuth();
+  const canManage = user ? canOperateReactor(user.role) : false;
 
   const { readings, latest, alarms: wsAlarms, connected } = useTelemetry(
     initialReadings,
@@ -175,7 +179,12 @@ export default function ReactorDashboardPage() {
           <CardTitle>Comandos</CardTitle>
         </CardHeader>
         <CardContent>
-          <CommandPanel deviceId={currentDeviceId} />
+          <CommandPanel deviceId={currentDeviceId} disabled={!canManage} />
+          {!canManage && (
+            <p className="mt-3 text-xs text-slate-500">
+              Solo operadores autorizados pueden enviar comandos operativos.
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -202,7 +211,16 @@ export default function ReactorDashboardPage() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <AlarmList alarms={allAlarms} onResolve={handleResolve} resolving={resolvingId} />
+          <AlarmList
+            alarms={allAlarms}
+            onResolve={canManage ? handleResolve : undefined}
+            resolving={canManage ? resolvingId : null}
+          />
+          {!canManage && allAlarms.length > 0 && (
+            <p className="mt-3 text-xs text-slate-500">
+              Solo operadores autorizados pueden resolver alarmas.
+            </p>
+          )}
         </CardContent>
       </Card>
     </div>

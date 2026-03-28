@@ -5,3 +5,10 @@
 export function isAdminOrSuperadmin(role: string): boolean {
   return role === 'ADMIN' || role === 'SUPERADMIN';
 }
+
+/**
+ * Operación de reactor: OPERATOR, ADMIN y SUPERADMIN.
+ */
+export function canOperateReactor(role: string): boolean {
+  return role === 'OPERATOR' || isAdminOrSuperadmin(role);
+}

@@ -12,6 +12,8 @@ import { TelemetryChart } from '@/components/reactor/TelemetryChart';
 import { AlarmList } from '@/components/reactor/AlarmList';
 import { getLot, updateLotStatus, resolveAlarm, type Lot, type TelemetryReading, type Alarm } from '@/lib/reactor';
 import { useToast } from '@/context/ToastContext';
+import { useAuth } from '@/hooks/useAuth';
+import { canOperateReactor } from '@/lib/roles';
 
 const STATUS_LABELS: Record<string, string> = {
   IDLE: 'Inactivo', RUNNING: 'En proceso', COMPLETED: 'Completado', ABORTED: 'Abortado',
@@ -30,6 +32,8 @@ export default function LotDetailPage() {
   const [updatingStatus, setUpdatingStatus] = useState<string | null>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const { success, error: toastError } = useToast();
+  const { user } = useAuth();
+  const canManage = user ? canOperateReactor(user.role) : false;
 
   useEffect(() => {
     async function load() {
@@ -103,20 +107,28 @@ export default function LotDetailPage() {
 
         {/* Acciones de estado */}
         <div className="flex flex-wrap gap-2">
-          {lot.status === 'IDLE' && (
-            <Button size="sm" onClick={() => handleStatus('RUNNING')} isLoading={updatingStatus === 'RUNNING'}>
-              Iniciar
-            </Button>
-          )}
-          {lot.status === 'RUNNING' && (
+          {canManage ? (
             <>
-              <Button size="sm" variant="outline" onClick={() => handleStatus('COMPLETED')} isLoading={updatingStatus === 'COMPLETED'}>
-                Completar
-              </Button>
-              <Button size="sm" variant="destructive" onClick={() => handleStatus('ABORTED')} isLoading={updatingStatus === 'ABORTED'}>
-                Abortar
-              </Button>
+              {lot.status === 'IDLE' && (
+                <Button size="sm" onClick={() => handleStatus('RUNNING')} isLoading={updatingStatus === 'RUNNING'}>
+                  Iniciar
+                </Button>
+              )}
+              {lot.status === 'RUNNING' && (
+                <>
+                  <Button size="sm" variant="outline" onClick={() => handleStatus('COMPLETED')} isLoading={updatingStatus === 'COMPLETED'}>
+                    Completar
+                  </Button>
+                  <Button size="sm" variant="destructive" onClick={() => handleStatus('ABORTED')} isLoading={updatingStatus === 'ABORTED'}>
+                    Abortar
+                  </Button>
+                </>
+              )}
             </>
+          ) : (
+            <span className="text-xs text-slate-500 self-center">
+              Solo operadores autorizados pueden cambiar el estado del lote.
+            </span>
           )}
         </div>
       </div>
@@ -147,9 +159,18 @@ export default function LotDetailPage() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <AlarmList alarms={activeAlarms} onResolve={handleResolve} resolving={resolvingId} />
-            </CardContent>
-          </Card>
+            <AlarmList
+              alarms={activeAlarms}
+              onResolve={canManage ? handleResolve : undefined}
+              resolving={canManage ? resolvingId : null}
+            />
+            {!canManage && activeAlarms.length > 0 && (
+              <p className="mt-3 text-xs text-slate-500">
+                Solo operadores autorizados pueden resolver alarmas.
+              </p>
+            )}
+          </CardContent>
+        </Card>
         </div>
 
         {/* Sidebar — Receta */}

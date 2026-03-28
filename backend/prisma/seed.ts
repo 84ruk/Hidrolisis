@@ -65,7 +65,7 @@ async function main() {
   for (const { email, password, role, firstName, lastName } of [
     { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASSWORD, role: Role.SUPERADMIN, firstName: 'Super', lastName: 'Admin' },
     { email: ADMIN_EMAIL,      password: ADMIN_PASSWORD,      role: Role.ADMIN,      firstName: 'Admin', lastName: 'System' },
-    { email: OPERATOR_EMAIL,   password: OPERATOR_PASSWORD,   role: Role.USER,       firstName: 'Operador', lastName: 'Demo' },
+    { email: OPERATOR_EMAIL,   password: OPERATOR_PASSWORD,   role: Role.OPERATOR,   firstName: 'Operador', lastName: 'Demo' },
   ]) {
     const exists = await prisma.user.findUnique({ where: { email } });
     if (!exists) {
@@ -84,7 +84,7 @@ async function main() {
       pHMin: 4.5,
       pHMax: 5.5,
       reactionDurationMin: 120,
-      inactivationTempC: 80,
+      inactivationTempC: 85,
       inactivationDurationMin: 15,
     },
     {

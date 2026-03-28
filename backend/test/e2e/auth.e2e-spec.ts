@@ -30,8 +30,8 @@ describe('Auth (e2e)', () => {
   });
 
   describe('POST /auth/register', () => {
-    it('crea usuario USER y retorna tokens', async () => {
-      const res = await request(app.getHttpServer())
+    it('retorna 403 si el registro público está deshabilitado', async () => {
+      await request(app.getHttpServer())
         .post('/auth/register')
         .send({
           email: 'user@test.com',
@@ -39,20 +39,45 @@ describe('Auth (e2e)', () => {
           firstName: 'Test',
           lastName: 'User',
         })
-        .expect(201);
+        .expect(403);
+    });
 
-      expect(res.body).toHaveProperty('user');
-      expect(res.body.user.email).toBe('user@test.com');
-      expect(res.body.user.role).toBe(Role.USER);
-      expect(res.body).toHaveProperty('accessToken');
-      expect(res.body).toHaveProperty('refreshToken');
-      expect(res.body.user).not.toHaveProperty('passwordHash');
-      const cookies = (res.headers['set-cookie'] as unknown as string[]) ?? [];
-      const cookieStr = cookies.join(';');
-      expect(cookieStr).toContain('auth_access_token=');
-      expect(cookieStr).toContain('auth_refresh_token=');
-      expect(cookieStr).toContain('auth_csrf_token=');
-      assertNoSensitiveFields(res.body);
+    it('crea usuario USER si ALLOW_PUBLIC_REGISTRATION=true', async () => {
+      const previous = process.env.ALLOW_PUBLIC_REGISTRATION;
+      process.env.ALLOW_PUBLIC_REGISTRATION = 'true';
+      const localApp = await createE2eApp(AppModule);
+
+      try {
+        const res = await request(localApp.getHttpServer())
+          .post('/auth/register')
+          .send({
+            email: 'user@test.com',
+            password: 'Password123!',
+            firstName: 'Test',
+            lastName: 'User',
+          })
+          .expect(201);
+
+        expect(res.body).toHaveProperty('user');
+        expect(res.body.user.email).toBe('user@test.com');
+        expect(res.body.user.role).toBe(Role.USER);
+        expect(res.body).toHaveProperty('accessToken');
+        expect(res.body).toHaveProperty('refreshToken');
+        expect(res.body.user).not.toHaveProperty('passwordHash');
+        const cookies = (res.headers['set-cookie'] as unknown as string[]) ?? [];
+        const cookieStr = cookies.join(';');
+        expect(cookieStr).toContain('auth_access_token=');
+        expect(cookieStr).toContain('auth_refresh_token=');
+        expect(cookieStr).toContain('auth_csrf_token=');
+        assertNoSensitiveFields(res.body);
+      } finally {
+        await localApp.close();
+        if (previous === undefined) {
+          delete process.env.ALLOW_PUBLIC_REGISTRATION;
+        } else {
+          process.env.ALLOW_PUBLIC_REGISTRATION = previous;
+        }
+      }
     });
   });
 

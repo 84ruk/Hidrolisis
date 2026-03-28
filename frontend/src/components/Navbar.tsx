@@ -48,12 +48,20 @@ export function Navbar() {
                 Perfil
               </Link>
               {isAdminOrSuperadmin(user.role) && (
-                <Link
-                  href="/users"
-                  className={navLinkClass(pathname === '/users')}
-                >
-                  Usuarios
-                </Link>
+                <>
+                  <Link
+                    href="/devices"
+                    className={navLinkClass(pathname.startsWith('/devices'))}
+                  >
+                    Dispositivos
+                  </Link>
+                  <Link
+                    href="/users"
+                    className={navLinkClass(pathname === '/users')}
+                  >
+                    Usuarios
+                  </Link>
+                </>
               )}
             </>
           )}

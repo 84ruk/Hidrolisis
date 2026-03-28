@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { AppModule } from '../../src/app.module';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { MqttService } from '../../src/mqtt/mqtt.service';
 import { MailService } from '../../src/mail/mail.service';
 import { ValidationPipe } from '@nestjs/common';
 import request from 'supertest';
@@ -42,6 +43,8 @@ describe('Forgot / Reset Password (e2e)', () => {
     })
       .overrideProvider(MailService)
       .useClass(MailServiceCapture)
+      .overrideProvider(MqttService)
+      .useValue({ publish: jest.fn(), onModuleInit: jest.fn(), onModuleDestroy: jest.fn() })
       .compile();
 
     app = moduleFixture.createNestApplication();

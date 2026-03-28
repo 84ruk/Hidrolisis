@@ -16,7 +16,24 @@ export const envSchema = Joi.object({
     .truthy('true')
     .falsy('false')
     .optional(),
+  ALLOW_PUBLIC_REGISTRATION: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(false),
   MQTT_BROKER_URL: Joi.string().default('mqtt://localhost:1883'),
   MQTT_CLIENT_ID: Joi.string().default('reactor-backend'),
   REACTOR_DEVICE_ID: Joi.string().default('reactor-001'),
+  CONFIG_ACK_TIMEOUT_MS: Joi.number().integer().min(5_000).default(120_000),
+  CONFIG_RETRY_INTERVAL_MS: Joi.number().integer().min(5_000).default(60_000),
+  CONFIG_RETRY_MAX: Joi.number().integer().min(0).default(5),
+  CONFIG_RETRY_BACKOFF_BASE_MS: Joi.number().integer().min(5_000).default(120_000),
+  CONFIG_RETRY_BACKOFF_MAX_MS: Joi.number().integer().min(5_000).default(900_000),
+  REQUIRE_CONFIG_HASH_ACK: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(false),
+  // Credenciales MQTT. Opcionales para entorno de desarrollo sin auth.
+  // Requeridas cuando Mosquitto tiene allow_anonymous false.
+  MQTT_USERNAME: Joi.string().optional(),
+  MQTT_PASSWORD: Joi.string().optional(),
 });

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MQTT_EVENTS, AlarmPayload } from '../../mqtt/mqtt.types';
@@ -37,6 +37,10 @@ export class AlarmService {
   }
 
   async resolve(id: string) {
+    const alarm = await this.prisma.reactorAlarm.findUnique({ where: { id } });
+    if (!alarm) throw new NotFoundException(`Alarm ${id} not found`);
+    if (alarm.resolvedAt) throw new BadRequestException(`Alarm ${id} is already resolved`);
+
     return this.prisma.reactorAlarm.update({
       where: { id },
       data: { resolvedAt: new Date() },

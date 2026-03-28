@@ -14,6 +14,8 @@ import {
   type Recipe, type Lot,
 } from '@/lib/reactor';
 import { useToast } from '@/context/ToastContext';
+import { useAuth } from '@/hooks/useAuth';
+import { isAdminOrSuperadmin } from '@/lib/roles';
 
 export default function RecipeDetailPage() {
   const params = useParams();
@@ -26,6 +28,8 @@ export default function RecipeDetailPage() {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const { success, error: toastError } = useToast();
+  const { user } = useAuth();
+  const canManage = user ? isAdminOrSuperadmin(user.role) : false;
 
   // La versión activa es siempre la última del historial
   const recipe = history.find((r) => r.isLatest) ?? history[history.length - 1] ?? null;
@@ -53,6 +57,10 @@ export default function RecipeDetailPage() {
   }, [id]);
 
   async function handleUpdate(values: RecipeFormValues) {
+    if (!canManage) {
+      toastError('No tienes permisos para editar recetas');
+      return;
+    }
     if (!recipe) return;
     const res = await updateRecipe(recipe.id, values);
     if ('error' in res) throw new Error(res.error.message);
@@ -99,7 +107,7 @@ export default function RecipeDetailPage() {
             )}
           </div>
         </div>
-        {!editing && (
+        {!editing && canManage && (
           <Button size="sm" onClick={() => setEditing(true)}>Editar receta</Button>
         )}
       </div>
@@ -107,7 +115,7 @@ export default function RecipeDetailPage() {
       <div className="grid gap-6 lg:grid-cols-5">
         {/* Principal */}
         <div className="space-y-6 lg:col-span-3">
-          {editing ? (
+          {editing && canManage ? (
             <Card>
               <CardHeader>
                 <CardTitle>Editar receta</CardTitle>

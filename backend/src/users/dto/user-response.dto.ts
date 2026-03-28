@@ -16,7 +16,7 @@ export class UserResponseDto {
   @ApiPropertyOptional()
   lastName?: string | null;
 
-  @ApiProperty({ enum: ['SUPERADMIN', 'ADMIN', 'USER'] })
+  @ApiProperty({ enum: ['SUPERADMIN', 'ADMIN', 'OPERATOR', 'USER'] })
   role!: string;
 
   @ApiProperty({ enum: ['ACTIVE', 'INACTIVE', 'SUSPENDED'] })

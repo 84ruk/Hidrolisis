@@ -1,0 +1,125 @@
+#include "NvsConfig.h"
+#include <Preferences.h>
+
+// Namespaces NVS — máximo 15 caracteres (limitación de NVS ESP32)
+static constexpr const char* NS_MAIN    = "rcfg";
+static constexpr const char* NS_PENDING = "rcfg_new";
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Helpers privados
+// ──────────────────────────────────────────────────────────────────────────────
+
+static void writeToNamespace(const char* ns, const RuntimeConfig& cfg) {
+    Preferences p;
+    p.begin(ns, false);
+
+    p.putFloat("shuntOhms",   cfg.shuntOhms);
+    p.putInt  ("adsCh",       cfg.adsChannel);
+    p.putFloat("tRangeMin",   cfg.tempRangeMin);
+    p.putFloat("tRangeMax",   cfg.tempRangeMax);
+    p.putFloat("pumpMl",      cfg.pumpMlPerStep);
+    p.putUInt ("telIntMs",    cfg.telemetryIntervalMs);
+    p.putFloat("safeTempMax", cfg.safetyTempMaxC);
+    p.putUInt ("pumpMaxPph",  cfg.pumpMaxPulsesHour);
+    p.putFloat("defTempC",    cfg.defaultTargetTempC);
+    p.putFloat("defPhMin",    cfg.defaultPhMin);
+    p.putFloat("defPhMax",    cfg.defaultPhMax);
+    p.putUInt ("defRxMin",    cfg.defaultReactionMin);
+    p.putFloat("defInactC",   cfg.defaultInactivationTempC);
+    p.putUInt ("defInactMin", cfg.defaultInactivationMin);
+    p.putUInt ("cfgVer",      cfg.configVersion);  // SIEMPRE AL FINAL (marcador de integridad)
+
+    p.end();
+}
+
+static RuntimeConfig readFromNamespace(const char* ns) {
+    RuntimeConfig cfg;
+    Preferences p;
+    p.begin(ns, true);  // read-only
+
+    cfg.shuntOhms             = p.getFloat("shuntOhms",   SHUNT_OHMS);
+    cfg.adsChannel            = p.getInt  ("adsCh",        ADS_CHANNEL);
+    cfg.tempRangeMin          = p.getFloat("tRangeMin",   TEMP_RANGE_MIN);
+    cfg.tempRangeMax          = p.getFloat("tRangeMax",   TEMP_RANGE_MAX);
+    cfg.pumpMlPerStep         = p.getFloat("pumpMl",      PUMP_ML_PER_STEP);
+    cfg.telemetryIntervalMs   = p.getUInt ("telIntMs",    TELEMETRY_INTERVAL_MS);
+    cfg.safetyTempMaxC        = p.getFloat("safeTempMax", SAFETY_TEMP_MAX_C);
+    cfg.pumpMaxPulsesHour     = p.getUInt ("pumpMaxPph",  PUMP_MAX_PULSES_HOUR);
+    cfg.defaultTargetTempC    = p.getFloat("defTempC",    DEFAULT_TARGET_TEMP_C);
+    cfg.defaultPhMin          = p.getFloat("defPhMin",    DEFAULT_PH_MIN);
+    cfg.defaultPhMax          = p.getFloat("defPhMax",    DEFAULT_PH_MAX);
+    cfg.defaultReactionMin    = p.getUInt ("defRxMin",    DEFAULT_REACTION_MIN);
+    cfg.defaultInactivationTempC = p.getFloat("defInactC", DEFAULT_INACTIVATION_TEMP_C);
+    cfg.defaultInactivationMin   = p.getUInt ("defInactMin", DEFAULT_INACTIVATION_MIN);
+    cfg.configVersion         = p.getUInt ("cfgVer",      0);
+
+    p.end();
+    return cfg;
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Implementación pública
+// ──────────────────────────────────────────────────────────────────────────────
+
+RuntimeConfig NvsConfig::load() {
+    // Al boot: detectar escritura incompleta en el namespace temporal
+    {
+        Preferences check;
+        check.begin(NS_PENDING, true);
+        const bool pendingExists = check.getUInt("cfgVer", 0) > 0;
+        check.end();
+
+        if (pendingExists) {
+            Serial.println("[NVS] Namespace temporal detectado — escritura interrumpida, limpiando");
+            Preferences cleanup;
+            cleanup.begin(NS_PENDING, false);
+            cleanup.clear();
+            cleanup.end();
+            // Usar defaults — el namespace principal puede estar incompleto
+            Serial.println("[NVS] Usando defaults de config.h");
+            return RuntimeConfig{};
+        }
+    }
+
+    // Verificar si el namespace principal tiene datos
+    {
+        Preferences check;
+        check.begin(NS_MAIN, true);
+        const bool hasData = check.getUInt("cfgVer", 0) > 0;
+        check.end();
+
+        if (!hasData) {
+            Serial.println("[NVS] Sin configuracion guardada — usando defaults de config.h");
+            return RuntimeConfig{};
+        }
+    }
+
+    const RuntimeConfig cfg = readFromNamespace(NS_MAIN);
+    Serial.printf("[NVS] Configuracion v%u cargada\n", cfg.configVersion);
+    return cfg;
+}
+
+bool NvsConfig::save(const RuntimeConfig& cfg) {
+    // 1. Escribir en namespace temporal (si el ESP32 se apaga aquí, load() lo detecta)
+    writeToNamespace(NS_PENDING, cfg);
+
+    // 2. Escribir en namespace principal
+    writeToNamespace(NS_MAIN, cfg);
+
+    // 3. Limpiar temporal — confirma que la escritura fue completa
+    Preferences cleanup;
+    cleanup.begin(NS_PENDING, false);
+    cleanup.clear();
+    cleanup.end();
+
+    Serial.printf("[NVS] Configuracion v%u guardada\n", cfg.configVersion);
+    return true;
+}
+
+uint32_t NvsConfig::getVersion() {
+    Preferences p;
+    p.begin(NS_MAIN, true);
+    const uint32_t v = p.getUInt("cfgVer", 0);
+    p.end();
+    return v;
+}

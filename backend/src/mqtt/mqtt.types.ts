@@ -1,5 +1,9 @@
 import { AlarmSeverity, AlarmType, ReactorState } from '@prisma/client';
 
+// ──────────────────────────────────────────────────────────────────────────────
+// Reactor telemetry & process payloads
+// ──────────────────────────────────────────────────────────────────────────────
+
 export interface TelemetryPayload {
   deviceId: string;
   timestamp?: string;
@@ -28,8 +32,52 @@ export interface EventPayload {
   message?: string;
 }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// Device management payloads
+// ──────────────────────────────────────────────────────────────────────────────
+
+/** Publicado por el ESP32 cada 30 segundos para mantener presencia y reportar estado. */
+export interface HeartbeatPayload {
+  deviceId: string;
+  timestamp?: string;
+  firmwareVersion?: string;
+  freeHeapBytes?: number;
+  uptimeSeconds?: number;
+  ipAddress?: string;
+  /** Versión de config que el device tiene actualmente en NVS. */
+  configVersion?: number;
+  /** MAC address WiFi del ESP32. Usado para detección de conflictos de hardware. */
+  macAddress?: string;
+}
+
+/** Publicado por el ESP32 tras recibir y procesar un config push. */
+export interface ConfigAckPayload {
+  deviceId: string;
+  configVersion: number;
+  /** applied | rejected | already_applied */
+  status: 'applied' | 'rejected' | 'already_applied';
+  /** Hash SHA256 del payload de config recibido (opcional). */
+  configHash?: string;
+  /** Descripción del error si status = rejected. */
+  reason?: string;
+  /** Campos específicos que fallaron la validación. */
+  rejectedFields?: string[];
+  /** Versión de firmware del ESP32 al momento del ACK. */
+  firmwareVersion?: string;
+  timestamp: string;
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Eventos internos (EventEmitter2)
+// ──────────────────────────────────────────────────────────────────────────────
+
 export const MQTT_EVENTS = {
-  TELEMETRY: 'mqtt.telemetry',
-  ALARM: 'mqtt.alarm',
-  EVENT: 'mqtt.event',
+  // Proceso
+  TELEMETRY:  'mqtt.telemetry',
+  ALARM:      'mqtt.alarm',
+  EVENT:      'mqtt.event',
+  // Gestión de dispositivos
+  HEARTBEAT:  'mqtt.heartbeat',
+  CONFIG_ACK: 'mqtt.config.ack',
+  OTA_STATUS: 'mqtt.ota.status',
 } as const;

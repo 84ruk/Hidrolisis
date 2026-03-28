@@ -1,20 +1,26 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   Patch,
   Post,
+  Req,
   Query,
   UseGuards,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { AuditService } from '../audit/audit.service';
+import { getRequestMetadata } from '../audit/audit.utils';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UpdateUserStatusDto } from './dto/update-user-status.dto';
@@ -32,7 +38,10 @@ import { UserResponse, UsersService } from './users.service';
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN, Role.SUPERADMIN)
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    private readonly audit: AuditService,
+  ) {}
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -41,8 +50,26 @@ export class UsersController {
   @ApiResponse({ status: 201, description: 'Usuario creado', type: UserResponseDto })
   @ApiResponse({ status: 403, description: 'Solo ADMIN o SUPERADMIN' })
   @ApiResponse({ status: 409, description: 'Email ya existe' })
-  async create(@Body() dto: CreateUserDto): Promise<UserResponse> {
-    return this.usersService.create(dto);
+  async create(
+    @Body() dto: CreateUserDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ): Promise<UserResponse> {
+    if (dto.role === Role.SUPERADMIN && actor.role !== Role.SUPERADMIN) {
+      throw new ForbiddenException('Only SUPERADMIN can create SUPERADMIN users');
+    }
+    const user = await this.usersService.create(dto);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'user.create',
+      entity: 'User',
+      entityId: user.id,
+      metadata: { email: user.email, role: user.role },
+      ipAddress,
+      userAgent,
+    });
+    return user;
   }
 
   @Get()
@@ -77,8 +104,29 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'Usuario actualizado', type: UserResponseDto })
   @ApiResponse({ status: 403, description: 'Solo ADMIN o SUPERADMIN' })
   @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
-  async update(@Param('id') id: string, @Body() dto: UpdateUserDto): Promise<UserResponse> {
-    return this.usersService.update(id, dto);
+  async update(
+    @Param('id') id: string,
+    @Body() dto: UpdateUserDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ): Promise<UserResponse> {
+    const user = await this.usersService.update(id, dto, actor);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'user.update',
+      entity: 'User',
+      entityId: user.id,
+      metadata: {
+        email: dto.email,
+        role: dto.role,
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+      },
+      ipAddress,
+      userAgent,
+    });
+    return user;
   }
 
   @Patch(':id/status')
@@ -91,7 +139,20 @@ export class UsersController {
   async updateStatus(
     @Param('id') id: string,
     @Body() dto: UpdateUserStatusDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
   ): Promise<UserResponse> {
-    return this.usersService.updateStatus(id, dto);
+    const user = await this.usersService.updateStatus(id, dto, actor);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'user.status.update',
+      entity: 'User',
+      entityId: user.id,
+      metadata: { status: dto.status },
+      ipAddress,
+      userAgent,
+    });
+    return user;
   }
 }

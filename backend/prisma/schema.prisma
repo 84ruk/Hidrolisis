@@ -10,6 +10,7 @@ datasource db {
 enum Role {
   SUPERADMIN
   ADMIN
+  OPERATOR
   USER
 }
 
@@ -161,4 +162,166 @@ model ReactorAlarm {
   @@index([deviceId, resolvedAt])
   @@index([lotId])
   @@map("reactor_alarms")
+}
+
+// ──────────────────────────────────────────────
+// Device management domain
+// ──────────────────────────────────────────────
+
+enum DeviceStatus {
+  ONLINE
+  STALE
+  OFFLINE
+  UPDATING
+}
+
+/// Dispositivo físico ESP32 registrado en el sistema.
+/// isAllowed = false hasta que un Admin lo apruebe manualmente.
+model Device {
+  id     String @id @default(cuid())
+  /// Identificador único del dispositivo (ej: "reactor-001"). Coincide con el MQTT topic.
+  deviceId String @unique @map("device_id")
+  label    String?
+
+  // ── Identidad física ─────────────────────────────────────────────────────────
+  /// MAC address del ESP32 para detección de conflictos de hardware (no garantía de seguridad).
+  macAddress String? @unique @map("mac_address")
+  chipId     String? @map("chip_id")
+
+  // ── Estado de conexión ───────────────────────────────────────────────────────
+  /// Calculado en runtime desde lastSeenAt. Solo UPDATING se persiste como estado intencional.
+  status      DeviceStatus @default(OFFLINE)
+  lastSeenAt  DateTime?    @map("last_seen_at")
+  firstSeenAt DateTime     @default(now()) @map("first_seen_at")
+  ipAddress   String?      @map("ip_address")
+
+  // ── Diagnóstico ──────────────────────────────────────────────────────────────
+  freeHeapBytes Int? @map("free_heap_bytes")
+  uptimeSeconds Int? @map("uptime_seconds")
+
+  // ── Firmware ─────────────────────────────────────────────────────────────────
+  /// Versión reportada por el device en el heartbeat.
+  firmwareVersion        String?   @map("firmware_version")
+  /// Versión confirmada después de un OTA exitoso.
+  appliedFirmwareVersion String?   @map("applied_firmware_version")
+  lastOtaAt              DateTime? @map("last_ota_at")
+  otaFailureCount        Int       @default(0) @map("ota_failure_count")
+
+  // ── Config sync ──────────────────────────────────────────────────────────────
+  /// Versión de config que el device confirmó via ACK.
+  configVersion  Int?      @map("config_version")
+  configPushedAt DateTime? @map("config_pushed_at")
+  configAckedAt  DateTime? @map("config_acked_at")
+  pendingConfigVersion  Int?      @map("pending_config_version")
+  pendingConfigPushedAt DateTime? @map("pending_config_pushed_at")
+  pendingConfigHash      String?   @map("pending_config_hash")
+  pendingConfigRetryCount Int      @default(0) @map("pending_config_retry_count")
+
+  // ── Seguridad ────────────────────────────────────────────────────────────────
+  isAllowed    Boolean @default(false) @map("is_allowed")
+  /// Hash argon2 del MQTT password. Nullable: se implementa en Sprint 2 con plugin MQTT.
+  deviceSecret String? @map("device_secret")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  config             DeviceConfig?
+  assignedFirmwareId String?          @map("assigned_firmware_id")
+  assignedFirmware   FirmwareRelease? @relation(fields: [assignedFirmwareId], references: [id])
+
+  @@index([lastSeenAt])
+  @@index([status])
+  @@map("devices")
+}
+
+// ──────────────────────────────────────────────
+// Audit logs
+// ──────────────────────────────────────────────
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?  @map("actor_id")
+  actorEmail String?  @map("actor_email")
+  actorRole  String?  @map("actor_role")
+  action     String
+  entity     String?
+  entityId   String?  @map("entity_id")
+  ipAddress  String?  @map("ip_address")
+  userAgent  String?  @map("user_agent")
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([actorId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}
+
+/// Configuración operacional del dispositivo.
+/// Estos valores se envían al ESP32 via MQTT y se persisten en NVS.
+model DeviceConfig {
+  id       String @id @default(cuid())
+  deviceId String @unique @map("device_id")
+
+  // ── Calibración de hardware ───────────────────────────────────────────────────
+  /// Resistencia de carga del transmisor 4-20mA en ohmios (ajustar según circuito real).
+  shuntOhms    Float @default(100.0) @map("shunt_ohms")
+  adsChannel   Int   @default(0)     @map("ads_channel")
+  tempRangeMin Float @default(0.0)   @map("temp_range_min")
+  tempRangeMax Float @default(150.0) @map("temp_range_max")
+  pumpMlPerStep Float @default(0.125) @map("pump_ml_per_step")
+
+  // ── Operación ────────────────────────────────────────────────────────────────
+  telemetryIntervalMs Int @default(10000) @map("telemetry_interval_ms")
+
+  // ── Seguridad operacional ─────────────────────────────────────────────────────
+  safetyTempMaxC    Float @default(95.0) @map("safety_temp_max_c")
+  pumpMaxPulsesHour Int   @default(20)   @map("pump_max_pulses_hour")
+
+  // ── Defaults de receta ────────────────────────────────────────────────────────
+  defaultTargetTempC       Float @default(55.0) @map("default_target_temp_c")
+  defaultPhMin             Float @default(4.5)  @map("default_ph_min")
+  defaultPhMax             Float @default(5.5)  @map("default_ph_max")
+  defaultReactionMin       Int   @default(120)  @map("default_reaction_min")
+  defaultInactivationTempC Float @default(85.0) @map("default_inactivation_temp_c")
+  defaultInactivationMin   Int   @default(15)   @map("default_inactivation_min")
+
+  /// Versión de esta configuración. Se incrementa en cada cambio.
+  configVersion Int      @default(1)  @map("config_version")
+  updatedAt     DateTime @updatedAt   @map("updated_at")
+
+  device Device @relation(fields: [deviceId], references: [deviceId])
+
+  @@map("device_configs")
+}
+
+/// Release de firmware para actualización OTA.
+model FirmwareRelease {
+  id          String @id @default(cuid())
+  /// Versión semver (ej: "1.2.0"). Única en el sistema.
+  version     String @unique
+  description String?
+
+  // ── Archivo ───────────────────────────────────────────────────────────────────
+  filePath String @map("file_path")
+  fileSize Int    @map("file_size")
+  /// SHA256 del binario. Verificado por el ESP32 antes de aplicar el update.
+  sha256   String
+
+  // ── Metadata de build ─────────────────────────────────────────────────────────
+  buildDate   DateTime? @map("build_date")
+  /// SHA del commit de git del que fue compilado (trazabilidad).
+  gitCommit   String?   @map("git_commit")
+  targetBoard String    @default("esp32dev") @map("target_board")
+
+  // ── Ciclo de vida ─────────────────────────────────────────────────────────────
+  isStable     Boolean @default(false) @map("is_stable")
+  isDeprecated Boolean @default(false) @map("is_deprecated")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  /// userId del administrador que subió este firmware.
+  createdBy String?  @map("created_by")
+
+  assignedDevices Device[]
+
+  @@map("firmware_releases")
 }

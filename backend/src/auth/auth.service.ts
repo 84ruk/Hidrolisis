@@ -17,6 +17,12 @@ import { RegisterDto } from './dto/register.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { TokenPayload } from './interfaces/token-payload.interface';
 import { MailService } from '../mail/mail.service';
+import { AuditService } from '../audit/audit.service';
+
+type AuditContext = {
+  ipAddress?: string | null;
+  userAgent?: string | null;
+};
 
 export interface AuthTokens {
   accessToken: string;
@@ -39,6 +45,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly config: ConfigService,
     private readonly mailService: MailService,
+    private readonly audit: AuditService,
   ) {}
 
   private normalizeEmail(email: string): string {
@@ -85,7 +92,7 @@ export class AuthService {
    * Register: delega creación a UsersService.create() (mismo método que POST /users).
    * Solo se fija role=USER y status=ACTIVE; no hay lógica duplicada de creación.
    */
-  async register(dto: RegisterDto): Promise<AuthResponse> {
+  async register(dto: RegisterDto, auditContext?: AuditContext): Promise<AuthResponse> {
     const createDto: CreateUserDto = {
       email: dto.email,
       password: dto.password,
@@ -94,18 +101,35 @@ export class AuthService {
       role: Role.USER,
       status: UserStatus.ACTIVE,
     };
-    const user = await this.usersService.create(createDto);
-    const { accessToken, refreshToken, refreshTokenHash } = await this.generateTokens(
-      user.id,
-    );
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { refreshTokenHash },
+    const result = await this.prisma.$transaction(async (tx) => {
+      const user = await this.usersService.create(createDto, tx);
+      const { accessToken, refreshToken, refreshTokenHash } = await this.generateTokens(
+        user.id,
+      );
+      await tx.user.update({
+        where: { id: user.id },
+        data: { refreshTokenHash },
+      });
+      return { user, accessToken, refreshToken };
     });
-    return { user, accessToken, refreshToken };
+
+    await this.audit.log({
+      actor: {
+        id: result.user.id,
+        email: result.user.email,
+        role: result.user.role,
+      },
+      action: 'auth.register',
+      entity: 'User',
+      entityId: result.user.id,
+      ipAddress: auditContext?.ipAddress ?? null,
+      userAgent: auditContext?.userAgent ?? null,
+    });
+
+    return result;
   }
 
-  async login(dto: LoginDto): Promise<AuthResponse> {
+  async login(dto: LoginDto, auditContext?: AuditContext): Promise<AuthResponse> {
     const normalizedEmail = this.normalizeEmail(dto.email);
     const user = await this.prisma.user.findFirst({
       where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
@@ -120,22 +144,36 @@ export class AuthService {
     if (user.status !== UserStatus.ACTIVE) {
       throw new ForbiddenException('Account is not active');
     }
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
     const { accessToken, refreshToken, refreshTokenHash } = await this.generateTokens(
       user.id,
     );
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { refreshTokenHash },
+      data: { lastLoginAt: new Date(), refreshTokenHash },
     });
     const userResponse = await this.usersService.findOne(user.id);
+
+    await this.audit.log({
+      actor: {
+        id: userResponse.id,
+        email: userResponse.email,
+        role: userResponse.role,
+      },
+      action: 'auth.login',
+      entity: 'User',
+      entityId: userResponse.id,
+      ipAddress: auditContext?.ipAddress ?? null,
+      userAgent: auditContext?.userAgent ?? null,
+    });
+
     return { user: userResponse, accessToken, refreshToken };
   }
 
-  async refresh(dto: RefreshTokenDto, cookieToken?: string): Promise<AuthTokens> {
+  async refresh(
+    dto: RefreshTokenDto,
+    cookieToken?: string,
+    auditContext?: AuditContext,
+  ): Promise<AuthTokens> {
     const refreshTokenValue = this.resolveRefreshToken(dto, cookieToken);
     let payload: TokenPayload;
     try {
@@ -172,10 +210,28 @@ export class AuthService {
       where: { id: user.id },
       data: { refreshTokenHash },
     });
+
+    await this.audit.log({
+      actor: {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+      },
+      action: 'auth.refresh',
+      entity: 'User',
+      entityId: user.id,
+      ipAddress: auditContext?.ipAddress ?? null,
+      userAgent: auditContext?.userAgent ?? null,
+    });
+
     return { accessToken, refreshToken };
   }
 
-  async logout(dto: RefreshTokenDto, cookieToken?: string): Promise<void> {
+  async logout(
+    dto: RefreshTokenDto,
+    cookieToken?: string,
+    auditContext?: AuditContext,
+  ): Promise<void> {
     const refreshToken = dto?.refreshToken ?? cookieToken;
     if (!refreshToken) return;
     let payload: TokenPayload;
@@ -191,6 +247,22 @@ export class AuthService {
       where: { id: payload.sub },
       data: { refreshTokenHash: null },
     });
+
+    const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+    if (user) {
+      await this.audit.log({
+        actor: {
+          id: user.id,
+          email: user.email,
+          role: user.role,
+        },
+        action: 'auth.logout',
+        entity: 'User',
+        entityId: user.id,
+        ipAddress: auditContext?.ipAddress ?? null,
+        userAgent: auditContext?.userAgent ?? null,
+      });
+    }
   }
 
   async me(userId: string): Promise<UserResponse> {

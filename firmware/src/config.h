@@ -1,5 +1,8 @@
 #pragma once
 
+// ─── Firmware ──────────────────────────────────────────────────────────────────
+#define FIRMWARE_VERSION  "1.0.0"
+
 // ─── WiFi ──────────────────────────────────────────────────────────────────────
 #define WIFI_SSID       "YOUR_SSID"
 #define WIFI_PASSWORD   "YOUR_PASSWORD"
@@ -10,6 +13,11 @@
 #define MQTT_PORT       1883
 #define MQTT_CLIENT_ID  "reactor-001"
 #define DEVICE_ID       "reactor-001"
+
+// Credenciales MQTT — deben coincidir con mosquitto/passwd generado por setup-mqtt-auth.sh
+// Dejar vacío ("") si el broker corre sin autenticación (desarrollo local)
+#define MQTT_USERNAME   ""
+#define MQTT_PASSWORD   ""
 
 // ─── I2C ───────────────────────────────────────────────────────────────────────
 #define I2C_SDA         21

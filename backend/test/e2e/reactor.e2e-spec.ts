@@ -47,6 +47,7 @@ describe('Reactor (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let token: string;
+  let operatorToken: string;
 
   beforeAll(async () => {
     app = await createReactorApp();
@@ -65,8 +66,10 @@ describe('Reactor (e2e)', () => {
     await truncateUsers(prisma);
 
     await createUserInDb(prisma, { email: 'admin@test.com', password: 'Admin123!', role: Role.ADMIN });
+    await createUserInDb(prisma, { email: 'operator@test.com', password: 'Operator123!', role: Role.OPERATOR });
     const auth = await loginUser(app.getHttpServer(), 'admin@test.com', 'Admin123!');
     token = auth.accessToken;
+    operatorToken = (await loginUser(app.getHttpServer(), 'operator@test.com', 'Operator123!')).accessToken;
   });
 
   // ── Auth guard ────────────────────────────────────────────
@@ -314,7 +317,17 @@ describe('Reactor (e2e)', () => {
     expect(body.sent).toBe(true);
     expect(mockMqttService.publish).toHaveBeenCalledWith(
       'reactor/reactor-001/command',
-      expect.objectContaining({ command: 'start' }),
+      expect.stringContaining('"command":"start"'),
     );
+  });
+
+  it('POST /reactor/command con OPERATOR → 201', async () => {
+    const { body } = await request(app.getHttpServer())
+      .post('/reactor/command')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ deviceId: 'reactor-001', command: 'start' })
+      .expect(201);
+
+    expect(body.sent).toBe(true);
   });
 });

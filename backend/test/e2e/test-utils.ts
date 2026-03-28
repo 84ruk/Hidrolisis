@@ -1,16 +1,26 @@
 import { INestApplication } from '@nestjs/common';
 import { ValidationPipe } from '@nestjs/common';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { MqttService } from '../../src/mqtt/mqtt.service';
 import { Role, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import request from 'supertest';
 import cookieParser from 'cookie-parser';
 
+const mockMqttService = {
+  publish: jest.fn(),
+  onModuleInit: jest.fn(),
+  onModuleDestroy: jest.fn(),
+};
+
 export async function createE2eApp(appModule: unknown): Promise<INestApplication> {
   const { Test } = await import('@nestjs/testing');
   const moduleFixture = await Test.createTestingModule({
     imports: [appModule as any],
-  }).compile();
+  })
+    .overrideProvider(MqttService)
+    .useValue(mockMqttService)
+    .compile();
 
   const app = moduleFixture.createNestApplication();
   app.use(cookieParser());

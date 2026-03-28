@@ -48,7 +48,7 @@ const PHASES = [
 ];
 
 const TARGET_TEMP       = 55;
-const INACTIVATION_TEMP = 80;
+const INACTIVATION_TEMP = 85;
 const PH_MIN            = 4.5;
 const PH_MAX            = 5.5;
 

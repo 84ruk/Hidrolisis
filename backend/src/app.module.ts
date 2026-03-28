@@ -8,7 +8,9 @@ import { MailModule } from './mail/mail.module';
 import { AuthModule } from './auth/auth.module';
 import { MqttModule } from './mqtt/mqtt.module';
 import { ReactorModule } from './reactor/reactor.module';
+import { DevicesModule } from './devices/devices.module';
 import { CsrfMiddleware } from './common/middleware/csrf.middleware';
+import { AuditModule } from './audit/audit.module';
 
 @Module({
   imports: [
@@ -21,8 +23,10 @@ import { CsrfMiddleware } from './common/middleware/csrf.middleware';
     UsersModule,
     MailModule,
     AuthModule,
+    AuditModule,
     MqttModule,
     ReactorModule,
+    DevicesModule,
   ],
   providers: [CsrfMiddleware],
 })

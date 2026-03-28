@@ -12,6 +12,8 @@ import { RecipeForm, type RecipeFormValues } from '@/components/reactor/RecipeFo
 import { getRecipes, createRecipe, type Recipe } from '@/lib/reactor';
 import { useToast } from '@/context/ToastContext';
 import { useRouter } from 'next/navigation';
+import { useAuth } from '@/hooks/useAuth';
+import { isAdminOrSuperadmin } from '@/lib/roles';
 
 export default function RecipesPage() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
@@ -20,6 +22,8 @@ export default function RecipesPage() {
   const [showCreate, setShowCreate] = useState(false);
   const { success, error: toastError } = useToast();
   const router = useRouter();
+  const { user } = useAuth();
+  const canManage = user ? isAdminOrSuperadmin(user.role) : false;
 
   useEffect(() => {
     async function load() {
@@ -35,6 +39,10 @@ export default function RecipesPage() {
   }, []);
 
   async function handleCreate(values: RecipeFormValues) {
+    if (!canManage) {
+      toastError('No tienes permisos para crear recetas');
+      return;
+    }
     const res = await createRecipe(values);
     if ('error' in res) throw new Error(res.error.message);
     success('Receta creada');
@@ -56,7 +64,13 @@ export default function RecipesPage() {
         </div>
         <div className="flex gap-2">
           <Link href="/reactor"><Button variant="outline" size="sm">← Reactor</Button></Link>
-          <Button size="sm" onClick={() => setShowCreate(true)}>Nueva receta</Button>
+          {canManage ? (
+            <Button size="sm" onClick={() => setShowCreate(true)}>Nueva receta</Button>
+          ) : (
+            <span className="text-xs text-slate-500 self-center">
+              Solo administradores pueden crear recetas.
+            </span>
+          )}
         </div>
       </div>
 
@@ -100,9 +114,11 @@ export default function RecipesPage() {
       </div>
 
       {/* Modal crear */}
-      <Modal open={showCreate} onClose={() => setShowCreate(false)} title="Nueva receta">
-        <RecipeForm onSubmit={handleCreate} submitLabel="Crear receta" />
-      </Modal>
+      {canManage && (
+        <Modal open={showCreate} onClose={() => setShowCreate(false)} title="Nueva receta">
+          <RecipeForm onSubmit={handleCreate} submitLabel="Crear receta" />
+        </Modal>
+      )}
     </div>
   );
 }

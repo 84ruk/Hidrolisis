@@ -1,6 +1,14 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { LotStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateLotDto, CreateRecipeDto, UpdateLotStatusDto, UpdateRecipeDto } from '../dto/reactor.dto';
+
+const ALLOWED_TRANSITIONS: Record<LotStatus, LotStatus[]> = {
+  [LotStatus.IDLE]: [LotStatus.RUNNING, LotStatus.ABORTED],
+  [LotStatus.RUNNING]: [LotStatus.COMPLETED, LotStatus.ABORTED],
+  [LotStatus.COMPLETED]: [],
+  [LotStatus.ABORTED]: [],
+};
 
 @Injectable()
 export class LotService {
@@ -125,13 +133,65 @@ export class LotService {
   async updateLotStatus(id: string, dto: UpdateLotStatusDto) {
     const lot = await this.prisma.reactorLot.findUnique({ where: { id } });
     if (!lot) throw new NotFoundException(`Lot ${id} not found`);
+
+    const target = dto.status;
+    const current = lot.status;
+
+    if (target === current) {
+      const idempotentPatch = this.buildIdempotentPatch(lot, target);
+      if (!idempotentPatch) return lot;
+      return this.prisma.reactorLot.update({
+        where: { id },
+        data: idempotentPatch,
+      });
+    }
+
+    if (!this.isAllowedTransition(current, target)) {
+      throw new BadRequestException(
+        `Invalid status transition: ${current} → ${target}`,
+      );
+    }
+
+    const updatePatch = this.buildTransitionPatch(lot, target);
     return this.prisma.reactorLot.update({
       where: { id },
-      data: {
-        status: dto.status,
-        ...(dto.status === 'RUNNING' && !lot.startedAt && { startedAt: new Date() }),
-        ...((['COMPLETED', 'ABORTED'] as const).includes(dto.status as 'COMPLETED' | 'ABORTED') && { completedAt: new Date() }),
-      },
+      data: updatePatch,
     });
+  }
+
+  private isAllowedTransition(current: LotStatus, target: LotStatus): boolean {
+    return ALLOWED_TRANSITIONS[current].includes(target);
+  }
+
+  private buildTransitionPatch(
+    lot: { startedAt: Date | null },
+    target: LotStatus,
+  ): { status: LotStatus; startedAt?: Date; completedAt?: Date } {
+    const patch: { status: LotStatus; startedAt?: Date; completedAt?: Date } = { status: target };
+
+    if (target === LotStatus.RUNNING && !lot.startedAt) {
+      patch.startedAt = new Date();
+    }
+
+    if (target === LotStatus.COMPLETED || target === LotStatus.ABORTED) {
+      patch.completedAt = new Date();
+    }
+
+    return patch;
+  }
+
+  private buildIdempotentPatch(
+    lot: { startedAt: Date | null; completedAt: Date | null },
+    target: LotStatus,
+  ): { startedAt?: Date; completedAt?: Date } | null {
+    if (target === LotStatus.RUNNING && !lot.startedAt) {
+      return { startedAt: new Date() };
+    }
+
+    if ((target === LotStatus.COMPLETED || target === LotStatus.ABORTED) && !lot.completedAt) {
+      return { completedAt: new Date() };
+    }
+
+    return null;
   }
 }

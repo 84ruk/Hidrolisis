@@ -10,6 +10,8 @@ import { Alert } from '@/components/ui/Alert';
 import { Modal } from '@/components/ui/Modal';
 import { getLots, getRecipes, createLot, type Lot, type Recipe } from '@/lib/reactor';
 import { useToast } from '@/context/ToastContext';
+import { useAuth } from '@/hooks/useAuth';
+import { canOperateReactor } from '@/lib/roles';
 
 const STATUS_LABELS: Record<string, string> = {
   IDLE: 'Inactivo', RUNNING: 'En proceso', COMPLETED: 'Completado', ABORTED: 'Abortado',
@@ -28,6 +30,8 @@ export default function LotsPage() {
   const [notes, setNotes] = useState('');
   const [creating, setCreating] = useState(false);
   const { success, error: toastError } = useToast();
+  const { user } = useAuth();
+  const canManage = user ? canOperateReactor(user.role) : false;
 
   useEffect(() => {
     async function load() {
@@ -45,6 +49,10 @@ export default function LotsPage() {
   }, []);
 
   async function handleCreate() {
+    if (!canManage) {
+      toastError('No tienes permisos para crear lotes');
+      return;
+    }
     if (!selectedRecipeId) return;
     setCreating(true);
     const result = await createLot({ recipeId: selectedRecipeId, notes: notes || undefined });
@@ -72,9 +80,15 @@ export default function LotsPage() {
         </div>
         <div className="flex gap-2">
           <Link href="/reactor"><Button variant="outline" size="sm">← Dashboard</Button></Link>
-          <Button size="sm" onClick={() => setShowModal(true)} disabled={recipes.length === 0}>
-            Nuevo lote
-          </Button>
+          {canManage ? (
+            <Button size="sm" onClick={() => setShowModal(true)} disabled={recipes.length === 0}>
+              Nuevo lote
+            </Button>
+          ) : (
+            <span className="text-xs text-slate-500 self-center">
+              Solo operadores autorizados pueden crear lotes.
+            </span>
+          )}
         </div>
       </div>
 
@@ -112,42 +126,44 @@ export default function LotsPage() {
       </div>
 
       {/* Modal nuevo lote */}
-      <Modal
-        open={showModal}
-        onClose={() => setShowModal(false)}
-        title="Nuevo lote"
-      >
-        <div className="space-y-4">
-          <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700">Receta</label>
-            <select
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
-              value={selectedRecipeId}
-              onChange={(e) => setSelectedRecipeId(e.target.value)}
-            >
-              {recipes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name} v{r.version} — T:{r.targetTempC}°C · pH {r.pHMin}–{r.pHMax}
-                </option>
-              ))}
-            </select>
+      {canManage && (
+        <Modal
+          open={showModal}
+          onClose={() => setShowModal(false)}
+          title="Nuevo lote"
+        >
+          <div className="space-y-4">
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">Receta</label>
+              <select
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+                value={selectedRecipeId}
+                onChange={(e) => setSelectedRecipeId(e.target.value)}
+              >
+                {recipes.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} v{r.version} — T:{r.targetTempC}°C · pH {r.pHMin}–{r.pHMax}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">Notas (opcional)</label>
+              <textarea
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Observaciones del lote..."
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowModal(false)} disabled={creating}>Cancelar</Button>
+              <Button onClick={handleCreate} isLoading={creating} disabled={!selectedRecipeId}>Crear lote</Button>
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700">Notas (opcional)</label>
-            <textarea
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
-              rows={2}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Observaciones del lote..."
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setShowModal(false)} disabled={creating}>Cancelar</Button>
-            <Button onClick={handleCreate} isLoading={creating} disabled={!selectedRecipeId}>Crear lote</Button>
-          </div>
-        </div>
-      </Modal>
+        </Modal>
+      )}
     </div>
   );
 }

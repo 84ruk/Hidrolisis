@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { LotStatus } from '@prisma/client';
 import { LotService } from '../../src/reactor/services/lot.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 
@@ -48,6 +49,72 @@ describe('LotService — recipe versioning', () => {
       ],
     }).compile();
     service = module.get(LotService);
+  });
+
+  // ── updateLotStatus ─────────────────────────────────────────
+
+  it('actualiza a RUNNING desde IDLE y setea startedAt', async () => {
+    const lot = { id: 'lot-1', status: LotStatus.IDLE, startedAt: null, completedAt: null } as any;
+    mockPrisma.reactorLot.findUnique.mockResolvedValue(lot);
+    mockPrisma.reactorLot.update.mockResolvedValue({ ...lot, status: LotStatus.RUNNING, startedAt: new Date() });
+
+    await service.updateLotStatus('lot-1', { status: LotStatus.RUNNING });
+
+    expect(mockPrisma.reactorLot.update).toHaveBeenCalledWith({
+      where: { id: 'lot-1' },
+      data: expect.objectContaining({
+        status: LotStatus.RUNNING,
+        startedAt: expect.any(Date),
+      }),
+    });
+  });
+
+  it('actualiza a COMPLETED desde RUNNING y setea completedAt', async () => {
+    const lot = { id: 'lot-2', status: LotStatus.RUNNING, startedAt: new Date(), completedAt: null } as any;
+    mockPrisma.reactorLot.findUnique.mockResolvedValue(lot);
+    mockPrisma.reactorLot.update.mockResolvedValue({ ...lot, status: LotStatus.COMPLETED, completedAt: new Date() });
+
+    await service.updateLotStatus('lot-2', { status: LotStatus.COMPLETED });
+
+    expect(mockPrisma.reactorLot.update).toHaveBeenCalledWith({
+      where: { id: 'lot-2' },
+      data: expect.objectContaining({
+        status: LotStatus.COMPLETED,
+        completedAt: expect.any(Date),
+      }),
+    });
+  });
+
+  it('rechaza transición inválida COMPLETED → RUNNING', async () => {
+    const lot = { id: 'lot-3', status: LotStatus.COMPLETED, startedAt: new Date(), completedAt: new Date() } as any;
+    mockPrisma.reactorLot.findUnique.mockResolvedValue(lot);
+
+    await expect(
+      service.updateLotStatus('lot-3', { status: LotStatus.RUNNING }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('idempotente: si status es RUNNING y startedAt ya existe, no actualiza', async () => {
+    const lot = { id: 'lot-4', status: LotStatus.RUNNING, startedAt: new Date(), completedAt: null } as any;
+    mockPrisma.reactorLot.findUnique.mockResolvedValue(lot);
+
+    const result = await service.updateLotStatus('lot-4', { status: LotStatus.RUNNING });
+
+    expect(mockPrisma.reactorLot.update).not.toHaveBeenCalled();
+    expect(result).toBe(lot);
+  });
+
+  it('idempotente: si status es COMPLETED y completedAt falta, completa timestamp', async () => {
+    const lot = { id: 'lot-5', status: LotStatus.COMPLETED, startedAt: new Date(), completedAt: null } as any;
+    mockPrisma.reactorLot.findUnique.mockResolvedValue(lot);
+    mockPrisma.reactorLot.update.mockResolvedValue({ ...lot, completedAt: new Date() });
+
+    await service.updateLotStatus('lot-5', { status: LotStatus.COMPLETED });
+
+    expect(mockPrisma.reactorLot.update).toHaveBeenCalledWith({
+      where: { id: 'lot-5' },
+      data: expect.objectContaining({ completedAt: expect.any(Date) }),
+    });
   });
 
   // ── createRecipe ──────────────────────────────────────────

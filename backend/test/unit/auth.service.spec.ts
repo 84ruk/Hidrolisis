@@ -6,6 +6,7 @@ import { AuthService } from '../../src/auth/auth.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { UsersService } from '../../src/users/users.service';
 import { MailService } from '../../src/mail/mail.service';
+import { AuditService } from '../../src/audit/audit.service';
 import { UserStatus } from '@prisma/client';
 import { UserResponse } from '../../src/users/users.service';
 
@@ -67,6 +68,10 @@ describe('AuthService', () => {
     sendPasswordReset: jest.fn().mockResolvedValue(undefined),
   };
 
+  const mockAuditService = {
+    log: jest.fn(),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
 
@@ -78,6 +83,7 @@ describe('AuthService', () => {
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: MailService, useValue: mockMailService },
+        { provide: AuditService, useValue: mockAuditService },
       ],
     }).compile();
 

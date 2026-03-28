@@ -1,19 +1,27 @@
 import {
-  Body, Controller, Get, Param, Patch, Post, Query, UseGuards,
+  Body, Controller, Get, Param, Patch, Post, Query, UseGuards, Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
 
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Role } from '@prisma/client';
 import { LotService } from '../services/lot.service';
 import { TelemetryService } from '../services/telemetry.service';
 import { AlarmService } from '../services/alarm.service';
 import { MqttService } from '../../mqtt/mqtt.service';
 import { ConfigService } from '@nestjs/config';
+import { AuditService } from '../../audit/audit.service';
+import { getRequestMetadata } from '../../audit/audit.utils';
+import type { UserResponse } from '../../users/users.service';
 import {
   CreateLotDto, CreateRecipeDto, SendCommandDto,
   TelemetryQueryDto, UpdateLotStatusDto, UpdateRecipeDto,
 } from '../dto/reactor.dto';
 
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('reactor')
 export class ReactorController {
   constructor(
@@ -22,31 +30,68 @@ export class ReactorController {
     private readonly alarms: AlarmService,
     private readonly mqtt: MqttService,
     private readonly config: ConfigService,
+    private readonly audit: AuditService,
   ) {}
 
   // ── Recipes ──────────────────────────────────────────────
 
   @Post('recipes')
-  createRecipe(@Body() dto: CreateRecipeDto) {
-    return this.lots.createRecipe(dto);
+  @Roles(Role.ADMIN, Role.SUPERADMIN)
+  async createRecipe(
+    @Body() dto: CreateRecipeDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const recipe = await this.lots.createRecipe(dto);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'reactor.recipe.create',
+      entity: 'ReactorRecipe',
+      entityId: recipe.id,
+      metadata: { name: recipe.name, version: recipe.version },
+      ipAddress,
+      userAgent,
+    });
+    return recipe;
   }
 
   @Get('recipes')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
   findRecipes() {
     return this.lots.findAllRecipes();
   }
 
   @Get('recipes/:id')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
   findOneRecipe(@Param('id') id: string) {
     return this.lots.findOneRecipe(id);
   }
 
   @Patch('recipes/:id')
-  updateRecipe(@Param('id') id: string, @Body() dto: UpdateRecipeDto) {
-    return this.lots.updateRecipe(id, dto);
+  @Roles(Role.ADMIN, Role.SUPERADMIN)
+  async updateRecipe(
+    @Param('id') id: string,
+    @Body() dto: UpdateRecipeDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const recipe = await this.lots.updateRecipe(id, dto);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'reactor.recipe.update',
+      entity: 'ReactorRecipe',
+      entityId: recipe.id,
+      metadata: { baseId: recipe.baseId, version: recipe.version },
+      ipAddress,
+      userAgent,
+    });
+    return recipe;
   }
 
   @Get('recipes/:id/history')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
   recipeHistory(@Param('id') id: string) {
     return this.lots.findRecipeHistory(id);
   }
@@ -54,33 +99,70 @@ export class ReactorController {
   // ── Lots ─────────────────────────────────────────────────
 
   @Post('lots')
-  createLot(@Body() dto: CreateLotDto) {
-    return this.lots.createLot(dto);
+  @Roles(Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
+  async createLot(
+    @Body() dto: CreateLotDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const lot = await this.lots.createLot(dto);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'reactor.lot.create',
+      entity: 'ReactorLot',
+      entityId: lot.id,
+      metadata: { recipeId: lot.recipeId, status: lot.status },
+      ipAddress,
+      userAgent,
+    });
+    return lot;
   }
 
   @Get('lots')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
   findLots() {
     return this.lots.findAllLots();
   }
 
   @Get('lots/:id')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
   findOneLot(@Param('id') id: string) {
     return this.lots.findOneLot(id);
   }
 
   @Patch('lots/:id/status')
-  updateLotStatus(@Param('id') id: string, @Body() dto: UpdateLotStatusDto) {
-    return this.lots.updateLotStatus(id, dto);
+  @Roles(Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
+  async updateLotStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdateLotStatusDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const lot = await this.lots.updateLotStatus(id, dto);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'reactor.lot.status.update',
+      entity: 'ReactorLot',
+      entityId: lot.id,
+      metadata: { status: lot.status },
+      ipAddress,
+      userAgent,
+    });
+    return lot;
   }
 
   // ── Devices & Telemetry ───────────────────────────────────
 
   @Get('devices')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
   getDevices() {
     return this.telemetry.getDeviceIds();
   }
 
   @Get('telemetry')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
   getTelemetry(@Query() query: TelemetryQueryDto) {
     return this.telemetry.getLatest({
       lotId: query.lotId,
@@ -92,21 +174,53 @@ export class ReactorController {
   // ── Alarms ────────────────────────────────────────────────
 
   @Get('alarms')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
   getAlarms(@Query('deviceId') deviceId?: string) {
     return this.alarms.getActive(deviceId);
   }
 
   @Patch('alarms/:id/resolve')
-  resolveAlarm(@Param('id') id: string) {
-    return this.alarms.resolve(id);
+  @Roles(Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
+  async resolveAlarm(
+    @Param('id') id: string,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const alarm = await this.alarms.resolve(id);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'reactor.alarm.resolve',
+      entity: 'ReactorAlarm',
+      entityId: alarm.id,
+      metadata: { deviceId: alarm.deviceId, lotId: alarm.lotId },
+      ipAddress,
+      userAgent,
+    });
+    return alarm;
   }
 
   // ── Commands ──────────────────────────────────────────────
 
   @Post('command')
-  sendCommand(@Body() dto: SendCommandDto) {
+  @Roles(Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
+  async sendCommand(
+    @Body() dto: SendCommandDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
     const topic = `reactor/${dto.deviceId}/command`;
-    this.mqtt.publish(topic, { command: dto.command, ...(dto.payload ?? {}) });
+    this.mqtt.publish(topic, JSON.stringify({ command: dto.command, ...(dto.payload ?? {}) }));
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'reactor.command.send',
+      entity: 'Device',
+      entityId: dto.deviceId,
+      metadata: { command: dto.command },
+      ipAddress,
+      userAgent,
+    });
     return { sent: true, topic, command: dto.command };
   }
 }

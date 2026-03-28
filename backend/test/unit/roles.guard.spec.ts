@@ -44,6 +44,13 @@ describe('RolesGuard', () => {
     expect(guard.canActivate(ctx)).toBe(true);
   });
 
+  it('permite acceso cuando usuario tiene OPERATOR y se requiere OPERATOR', () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue([Role.OPERATOR]);
+    const ctx = createMockContext({ role: Role.OPERATOR });
+
+    expect(guard.canActivate(ctx)).toBe(true);
+  });
+
   it('bloquea con ForbiddenException cuando @Roles(ADMIN) y usuario es USER', () => {
     jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue([Role.ADMIN]);
     const ctx = createMockContext({ role: Role.USER });

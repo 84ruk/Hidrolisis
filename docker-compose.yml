@@ -50,6 +50,8 @@ services:
       - "9001:9001"
     volumes:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      - ./mosquitto/passwd:/mosquitto/config/passwd
+      - ./mosquitto/acl.conf:/mosquitto/config/acl.conf
       - mqttdata:/mosquitto/data
       - mqttlogs:/mosquitto/log
 
