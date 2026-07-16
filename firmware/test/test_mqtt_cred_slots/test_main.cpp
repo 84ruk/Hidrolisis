@@ -1,5 +1,6 @@
 /**
  * Tests unitarios para MqttCredStore — escritura atómica por slots (TEST-C)
+ * + NVS-A pending (F4 C5).
  *
  * Cubre:
  *   - save() escribe en el slot INACTIVO (no en el activo)
@@ -13,6 +14,10 @@
  *   - isProvisioned() retorna false si ningún slot es válido
  *   - clear() invalida ambos slots y meta
  *   - Rotación doble: slot activo alterna correctamente 0→1→0
+ *   - savePending / promotePending / clearPending (mqtt_pend)
+ *
+ * Native build: PlatformIO native NO compila src/ completo (WiFi/Arduino ESP).
+ * Por eso se incluye MqttCredentials.cpp abajo a mano (no test_build_src).
  */
 
 #include <unity.h>
