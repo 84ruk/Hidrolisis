@@ -34,7 +34,11 @@ import { EmqxApiService } from '../emqx/emqx-api.service';
 import { MosquittoLocalService } from '../mqtt/mosquitto-local.service';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'crypto';
-import { signClaimToken, isClaimSecretConfigured } from '../provision/claim-token.utils';
+import {
+  isClaimSecretConfigured,
+  normalizeMacAddress,
+  signClaimV1,
+} from '../provision/claim-token.utils';
 import { assertTenantAccess } from '../common/utils/tenant.utils';
 import { computeDeviceStatus } from './device-status.utils';
 import {
@@ -777,35 +781,50 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    const claimStrict = Boolean(this.config.get<boolean>('provisioning.claimStrict'));
+    const claimSecret = this.config.get<string>('provisioning.claimSecret');
+    const macNormalized = boundMac ? normalizeMacAddress(boundMac) : undefined;
+
+    if (claimStrict && !macNormalized) {
+      throw new BadRequestException(
+        'boundMac es obligatorio cuando CLAIM_STRICT=true',
+      );
+    }
+
     const code = generateProvisioningCode();
     const codeHash = createHash('sha256').update(code).digest('hex');
     const expirationMinutes =
       this.config.get<number>('provisioning.codeExpirationMinutes') ?? 15;
     const expiresAt = new Date(Date.now() + expirationMinutes * 60_000);
+    const expiresAtUnix = Math.floor(expiresAt.getTime() / 1000);
 
-    const claimSecret = this.config.get<string>('provisioning.claimSecret');
-    const wireCode = isClaimSecretConfigured(claimSecret)
-      ? signClaimToken(code, claimSecret!, boundMac)
-      : code;
+    let wireCode = code;
+    if (isClaimSecretConfigured(claimSecret)) {
+      wireCode = signClaimV1(
+        code,
+        claimSecret!,
+        deviceId,
+        macNormalized ?? '',
+        expiresAtUnix,
+      );
+    }
 
     await this.prisma.device.update({
       where: { deviceId },
       data: {
         provisioningCodeHash: codeHash,
         provisioningCodeExpiresAt: expiresAt,
-        // MAC binding (F3-B): si se proporciona, solo ese ESP32 podrá consumir el código.
-        // Se normaliza a mayúsculas para comparación determinista en provision.service.
-        provisioningBoundMac: boundMac ? boundMac.toUpperCase() : null,
+        provisioningBoundMac: macNormalized ?? null,
       },
     });
 
     this.logger.log(
       `Código de provisioning generado para ${deviceId}` +
-        (boundMac ? ` (MAC binding: ${boundMac.toUpperCase()})` : ' (sin MAC binding)') +
+        (macNormalized ? ` (MAC binding: ${macNormalized})` : ' (sin MAC binding)') +
         ` (expira: ${expiresAt.toISOString()})`,
     );
 
-    return { deviceId, code: wireCode, expiresAt, boundMac: boundMac?.toUpperCase() };
+    return { deviceId, code: wireCode, expiresAt, boundMac: macNormalized };
   }
 
   async revokeDevice(deviceId: string): Promise<DeviceWithComputedStatus> {

@@ -1,6 +1,10 @@
 import { Transform } from 'class-transformer';
 import { IsString, Length, Matches } from 'class-validator';
-import { CLAIM_TOKEN_SIGNED_REGEX, CLAIM_TOKEN_LEGACY_REGEX } from './claim-token.utils';
+import {
+  CLAIM_TOKEN_LEGACY_REGEX,
+  CLAIM_TOKEN_V0_REGEX,
+  CLAIM_TOKEN_V1_REGEX,
+} from './claim-token.utils';
 
 export enum ProvisionErrorCode {
   TOKEN_INVALID = 'TOKEN_INVALID',
@@ -12,27 +16,23 @@ export enum ProvisionErrorCode {
 export class ProvisionDeviceDto {
   /**
    * Claim token de provisioning.
-   * Legacy: 8 caracteres alfanuméricos.
-   * Firmado (F3): `XXXXXXXX.HHHHHHHHHHHHHHHH` cuando CLAIM_SECRET está activo.
+   * Legacy: 8 chars. v0: RAW8.HEX16. v1: v1.RAW8.Base64URL22
+   * Solo trim — nunca toUpperCase del wire (firma v1 case-sensitive).
    */
   @IsString()
-  @Length(8, 25, { message: 'claimToken inválido' })
+  @Length(8, 40, { message: 'claimToken inválido' })
   @Matches(
     new RegExp(
-      `^(?:${CLAIM_TOKEN_LEGACY_REGEX.source}|${CLAIM_TOKEN_SIGNED_REGEX.source})$`,
+      `^(?:${CLAIM_TOKEN_LEGACY_REGEX.source}|${CLAIM_TOKEN_V0_REGEX.source}|${CLAIM_TOKEN_V1_REGEX.source})$`,
     ),
     { message: 'claimToken inválido' },
   )
-  @Transform(({ value }) =>
-    typeof value === 'string' ? value.toUpperCase().trim() : value,
-  )
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   claimToken!: string;
 
   /**
    * MAC address del ESP32 que solicita el provisioning.
-   * Requerido para el contrato congelado de onboarding pre-hardware.
-   * Formato: "AA:BB:CC:DD:EE:FF" (hexadecimal, mayúsculas).
-   * El ESP32 obtiene este valor de WiFi.macAddress().
+   * Formato: "AA:BB:CC:DD:EE:FF"
    */
   @IsString()
   @Matches(/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/, {

@@ -1,9 +1,15 @@
 import { envSchema } from './env.schema';
+import { isClaimSecretStrictValid } from '../provision/claim-token.utils';
 
 export default () => {
   const { error, value } = envSchema.validate(process.env, { stripUnknown: true });
   if (error) {
     throw new Error(`Config validation failed: ${error.message}`);
+  }
+  if (value.CLAIM_STRICT === true && !isClaimSecretStrictValid(value.CLAIM_SECRET as string | undefined)) {
+    throw new Error(
+      'CLAIM_STRICT=true requires CLAIM_SECRET with at least 32 characters in any NODE_ENV',
+    );
   }
   return {
     PORT: value.PORT,

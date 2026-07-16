@@ -13,8 +13,11 @@ import { ProvisionDeviceDto, ProvisionErrorCode } from './provision.dto';
 import {
   hashClaimToken,
   isClaimSecretConfigured,
+  normalizeMacAddress,
   parseClaimToken,
-  verifyClaimSignature,
+  verifyClaimSignatureV0,
+  verifyClaimV1,
+  type ParsedClaimToken,
 } from './claim-token.utils';
 
 export interface ProvisionResult {
@@ -31,10 +34,7 @@ type ProvisionErrorBody = {
 };
 
 /**
- * Servicio de auto-provisioning para dispositivos ESP32.
- *
- * F3: HMAC opcional (CLAIM_SECRET), rotación MQTT antes de consumir token,
- * errores genéricos en modo strict.
+ * Auto-provisioning ESP32 — F3A: claim v1, consume atómico antes de rotate.
  */
 @Injectable()
 export class ProvisionService {
@@ -71,7 +71,10 @@ export class ProvisionService {
     return isClaimSecretConfigured(secret) ? secret : undefined;
   }
 
-  /** En strict, no revelar si el token expiró, es inválido o la firma falló. */
+  /**
+   * Strict: firma/expiry/MAC/authz → siempre 401 TOKEN_INVALID.
+   * Compatible: códigos diferenciados.
+   */
   private rejectToken(
     strict: boolean,
     code: ProvisionErrorCode,
@@ -79,10 +82,7 @@ export class ProvisionService {
     logMessage: string,
   ): never {
     this.logger.warn(logMessage);
-    if (
-      strict &&
-      code !== ProvisionErrorCode.DEVICE_NOT_AUTHORIZED
-    ) {
+    if (strict) {
       throw this.unauthorized(ProvisionErrorCode.TOKEN_INVALID, 'Claim token inválido');
     }
     if (code === ProvisionErrorCode.DEVICE_NOT_AUTHORIZED) {
@@ -91,37 +91,55 @@ export class ProvisionService {
     throw this.unauthorized(code, message);
   }
 
-  private validateClaimSignature(
-    parsed: { rawToken: string; signature: string | null },
-    macNormalized: string,
-    deviceId: string,
+  private assertModeAllowsKind(
+    parsed: ParsedClaimToken,
     strict: boolean,
     claimSecret: string | undefined,
     ipAddress?: string,
   ): void {
-    const secretEnabled = Boolean(claimSecret);
-
     if (strict) {
-      if (!secretEnabled || !parsed.signature) {
+      if (parsed.kind !== 'v1') {
         this.rejectToken(
           strict,
           ProvisionErrorCode.TOKEN_INVALID,
           'Claim token inválido',
-          `Provisioning rechazado — firma HMAC requerida para "${deviceId}" desde ${ipAddress ?? 'IP desconocida'}`,
+          `Provisioning rechazado — strict requiere claim v1 desde ${ipAddress ?? 'IP desconocida'}`,
         );
       }
+      return;
     }
+    if (!claimSecret && parsed.kind !== 'legacy') {
+      this.rejectToken(
+        strict,
+        ProvisionErrorCode.TOKEN_INVALID,
+        'Claim token inválido',
+        `Provisioning rechazado — sin CLAIM_SECRET solo se acepta legacy desde ${ipAddress ?? 'IP desconocida'}`,
+      );
+    }
+  }
 
-    if (!parsed.signature) {
-      if (secretEnabled && !strict) {
+  private verifyParsedSignature(
+    parsed: ParsedClaimToken,
+    candidate: {
+      deviceId: string;
+      provisioningBoundMac: string | null;
+      provisioningCodeExpiresAt: Date;
+    },
+    macNormalized: string,
+    strict: boolean,
+    claimSecret: string | undefined,
+    ipAddress?: string,
+  ): void {
+    if (parsed.kind === 'legacy') {
+      if (claimSecret && !strict) {
         this.logger.warn(
-          `Legacy unsigned claim token used for "${deviceId}" — enable CLAIM_STRICT after migrating operators to signed tokens`,
+          `Legacy unsigned claim token used for "${candidate.deviceId}" — migrate operators to v1`,
         );
       }
       return;
     }
 
-    if (!secretEnabled) {
+    if (!claimSecret) {
       this.rejectToken(
         strict,
         ProvisionErrorCode.TOKEN_INVALID,
@@ -130,19 +148,85 @@ export class ProvisionService {
       );
     }
 
+    if (parsed.kind === 'v0') {
+      if (strict) {
+        this.rejectToken(
+          strict,
+          ProvisionErrorCode.TOKEN_INVALID,
+          'Claim token inválido',
+          `Provisioning rechazado — v0 no permitido en strict para "${candidate.deviceId}"`,
+        );
+      }
+      this.logger.warn(
+        `v0 claim token used for "${candidate.deviceId}" — migrate operators to v1`,
+      );
+      const macForHmac = candidate.provisioningBoundMac ?? '';
+      if (
+        !verifyClaimSignatureV0(
+          parsed.rawToken,
+          parsed.signature!,
+          claimSecret!,
+          macForHmac,
+        )
+      ) {
+        this.rejectToken(
+          strict,
+          ProvisionErrorCode.TOKEN_INVALID,
+          'Claim token inválido',
+          `Provisioning rechazado — firma v0 inválida para "${candidate.deviceId}" desde ${ipAddress ?? 'IP desconocida'}`,
+        );
+      }
+      return;
+    }
+
+    // v1
+    if (strict) {
+      if (!candidate.provisioningBoundMac) {
+        this.rejectToken(
+          strict,
+          ProvisionErrorCode.TOKEN_INVALID,
+          'Claim token inválido',
+          `Provisioning rechazado — boundMac ausente en strict para "${candidate.deviceId}"`,
+        );
+      }
+      if (candidate.provisioningBoundMac !== macNormalized) {
+        this.rejectToken(
+          strict,
+          ProvisionErrorCode.TOKEN_INVALID,
+          'Claim token inválido',
+          `Provisioning rechazado — MAC mismatch strict para "${candidate.deviceId}"`,
+        );
+      }
+    }
+
+    const boundForCanon = candidate.provisioningBoundMac ?? '';
+    if (strict && (!boundForCanon || boundForCanon !== macNormalized)) {
+      this.rejectToken(
+        strict,
+        ProvisionErrorCode.TOKEN_INVALID,
+        'Claim token inválido',
+        `Provisioning rechazado — boundMac inválido strict "${candidate.deviceId}"`,
+      );
+    }
+
+    const expiresAtUnix = Math.floor(
+      candidate.provisioningCodeExpiresAt.getTime() / 1000,
+    );
     if (
-      !verifyClaimSignature(
+      !verifyClaimV1(
         parsed.rawToken,
-        parsed.signature,
+        parsed.signature!,
         claimSecret!,
-        macNormalized,
+        candidate.deviceId,
+        boundForCanon,
+        expiresAtUnix,
       )
     ) {
       this.rejectToken(
         strict,
         ProvisionErrorCode.TOKEN_INVALID,
         'Claim token inválido',
-        `Provisioning rechazado — firma HMAC inválida para "${deviceId}" desde ${ipAddress ?? 'IP desconocida'}`,
+        `Provisioning rechazado — firma v1 inválida para "${candidate.deviceId}" desde ${ipAddress ?? 'IP desconocida'}`,
       );
     }
   }
@@ -164,9 +248,11 @@ export class ProvisionService {
       );
     }
 
+    this.assertModeAllowsKind(parsed, strict, claimSecret, ipAddress);
+
     const codeHash = hashClaimToken(parsed.rawToken);
     const now = new Date();
-    const macNormalized = dto.macAddress.toUpperCase();
+    const macNormalized = normalizeMacAddress(dto.macAddress);
 
     const candidate = await this.prisma.device.findFirst({
       where: {
@@ -209,7 +295,22 @@ export class ProvisionService {
       );
     }
 
-    if (candidate.provisioningBoundMac && candidate.provisioningBoundMac !== macNormalized) {
+    if (strict) {
+      if (
+        !candidate.provisioningBoundMac ||
+        candidate.provisioningBoundMac !== macNormalized
+      ) {
+        this.rejectToken(
+          strict,
+          ProvisionErrorCode.DEVICE_NOT_AUTHORIZED,
+          'Dispositivo no autorizado para este claim token',
+          `Provisioning rechazado — MAC required/mismatch strict "${candidate.deviceId}"`,
+        );
+      }
+    } else if (
+      candidate.provisioningBoundMac &&
+      candidate.provisioningBoundMac !== macNormalized
+    ) {
       this.rejectToken(
         strict,
         ProvisionErrorCode.DEVICE_NOT_AUTHORIZED,
@@ -218,36 +319,40 @@ export class ProvisionService {
       );
     }
 
-    this.validateClaimSignature(
+    this.verifyParsedSignature(
       parsed,
-      candidate.provisioningBoundMac ?? '',
-      candidate.deviceId,
+      {
+        deviceId: candidate.deviceId,
+        provisioningBoundMac: candidate.provisioningBoundMac,
+        provisioningCodeExpiresAt: candidate.provisioningCodeExpiresAt,
+      },
+      macNormalized,
       strict,
       claimSecret,
       ipAddress,
     );
 
-    let secret: string;
-    try {
-      ({ secret } = await this.devices.rotateCredentials(candidate.deviceId));
-    } catch (err) {
-      this.logger.error(
-        `Provisioning falló al generar credenciales para "${candidate.deviceId}": ${err instanceof Error ? err.message : 'error desconocido'}`,
-      );
-      throw this.unavailable('Backend no pudo completar el provisioning');
-    }
+    const consumeWhere = strict
+      ? {
+          id: candidate.id,
+          provisioningCodeHash: codeHash,
+          provisioningCodeExpiresAt: { gt: now },
+          isAllowed: true,
+          provisioningBoundMac: macNormalized,
+        }
+      : {
+          id: candidate.id,
+          provisioningCodeHash: codeHash,
+          provisioningCodeExpiresAt: { gt: now },
+          isAllowed: true,
+          OR: [
+            { provisioningBoundMac: null },
+            { provisioningBoundMac: macNormalized },
+          ],
+        };
 
     const consumed = await this.prisma.device.updateMany({
-      where: {
-        id: candidate.id,
-        provisioningCodeHash: codeHash,
-        provisioningCodeExpiresAt: { gt: now },
-        isAllowed: true,
-        OR: [
-          { provisioningBoundMac: null },
-          { provisioningBoundMac: macNormalized },
-        ],
-      },
+      where: consumeWhere,
       data: {
         provisioningCodeHash: null,
         provisioningCodeExpiresAt: null,
@@ -257,15 +362,22 @@ export class ProvisionService {
     });
 
     if (consumed.count === 0) {
-      this.logger.warn(
-        `Credenciales rotadas para "${candidate.deviceId}" pero el claim token ya no pudo consumirse — posible concurrencia`,
-      );
       this.rejectToken(
         strict,
         ProvisionErrorCode.TOKEN_INVALID,
         'Claim token inválido',
-        `Provisioning rechazado — claim token consumido concurrentemente para "${candidate.deviceId}" desde ${ipAddress ?? 'IP desconocida'}`,
+        `Provisioning rechazado — claim no consumible (carrera/usado) para "${candidate.deviceId}" desde ${ipAddress ?? 'IP desconocida'}`,
       );
+    }
+
+    let secret: string;
+    try {
+      ({ secret } = await this.devices.rotateCredentials(candidate.deviceId));
+    } catch (err) {
+      this.logger.error(
+        `Provisioning falló al generar credenciales para "${candidate.deviceId}" tras consumir claim: ${err instanceof Error ? err.message : 'error desconocido'}`,
+      );
+      throw this.unavailable('Backend no pudo completar el provisioning');
     }
 
     const mqttHost = this.config.get<string>('mqtt.deviceHost') ?? 'localhost';
