@@ -27,6 +27,8 @@ Thumbs.db
 
 # Documentación
 *.md
+!AGENTS.md
+!specs/**/*.md
 
 CLAUDE.md
 # Credenciales MQTT locales generadas (nunca versionar)
