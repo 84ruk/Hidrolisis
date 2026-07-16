@@ -1,10 +1,17 @@
 # Spec 020-F3A — Provisioning claim authentication hardening
 
-**Status:** IMPLEMENTED — backend claim v1 + consume-before-rotate + firmware maxlength 40
+**Status:** IMPLEMENTATION_COMPLETE — VALIDATION_PENDING
 **Branch:** `feature/020-f3a-provisioning-claim-hardening`
 **Base:** `chore/remove-local-mosquitto-passwd` (`c494bd8`) atop integration snapshot `714cbd2`
 **Predecessor:** 020-F3 claim HMAC v0 (compatible) — residual race and policy gaps
 **Spec freeze commits:** `63375d6`, `e83ba1b`
+
+**Validation status (honest):**
+
+- Unit tests (claim-token, provision, app-config, devices generate): **PASS**
+- E2E `provision-f3`: **PENDING** (requires PostgreSQL test / `localhost:5434`)
+- Firmware native (`pio test`) / placa SoftAP: **PENDING** (PlatformIO not available in CI/agent env)
+- **F3A is not closed and not ready for deploy** until e2e + firmware/placa validation pass.
 
 ---
 
