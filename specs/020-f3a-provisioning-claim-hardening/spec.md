@@ -93,9 +93,11 @@ Longitud wire: `3 + 1 + 8 + 1 + 22` = **35** caracteres (cabe en límite firmwar
 - Algoritmo: **HMAC-SHA-256**.
 - Truncación: primeros **16 bytes** del digest (128 bits).
 - Encoding de firma: **Base64URL** sin `=` de padding (alfabeto RFC 4648 §5).
-- Comparación de firma: **timing-safe** sobre los 16 bytes decodificados
-  (o sobre la cadena Base64URL solo si ambas partes tienen longitud idéntica
-  y se compara de forma timing-safe sin normalizar case).
+- **Compare v1 (normative):** decodificar `SIG_BASE64URL_22` a **exactamente 16
+  bytes**; comparar con `timingSafeEqual` sobre esos bytes frente al truncado
+  esperado. Base64URL malformado, no decodable, o cuya decodificación no produce
+  exactamente 16 bytes → fallo (firma inválida). No comparar por string ASCII
+  como camino primario; no normalizar case antes de decodificar.
 
 ### 5.3 Canonicalización v1 (byte-a-byte) — NORMATIVE
 
@@ -115,6 +117,13 @@ Reglas:
 | `boundMac` | Siempre normalizado a mayúsculas hex y separadores `:` → `AA:BB:CC:DD:EE:FF` |
 | `expiresAt` | Segundos UTC enteros (Unix epoch), decimal ASCII sin ceros a la izquierda salvo el valor `0` |
 
+**Strict:** el canónico **no** puede usar `boundMac` vacío ni omitido. Debe ser
+el MAC persistido normalizado (`AA:BB:…`), idéntico al MAC del request.
+
+**Compatible (v1 sin binding):** si no hay `boundMac` persistido, el plan de
+implementación puede definir el valor canónico permitido fuera de strict; en
+**strict** está prohibido firmar o verificar con `null`/`''`.
+
 Ejemplo ilustrativo (no normativo de valores):
 
 ```
@@ -128,10 +137,16 @@ de `expiresAt`) invalida la firma.
 
 | Modo | `boundMac` |
 |------|------------|
-| **strict** (`CLAIM_STRICT=true`) | **Obligatorio** en generate y en verify; ausencia → rechazo |
+| **strict** (`CLAIM_STRICT=true`) | **Obligatorio** en generate, persistido en BD, normalizado, y **exactamente igual** al MAC del request; ausencia/`null`/`''` → rechazo |
 | compatible | Opcional (comportamiento F3 actual permitido) |
 
-En verify, la MAC del request (normalizada) debe coincidir con `boundMac` del claim.
+En strict, verify exige:
+
+1. `provisioningBoundMac` persistido (no null).
+2. Valor normalizado `AA:BB:CC:DD:EE:FF`.
+3. Igualdad exacta con `macAddress` del request (ya normalizado).
+
+No aceptar `null` ni cadena vacía en la firma canónica ni en el consume strict.
 
 **Disclaimer (normative):** `boundMac` es **binding operativo**, no identidad
 criptográfica. Una dirección MAC puede ser suplantada. No sustituye identidad
@@ -142,12 +157,19 @@ de hardware, Secure Boot ni Flash Encryption — todos **fuera de alcance** de F
 | Modo | `CLAIM_SECRET` | `CLAIM_STRICT` | Acepta |
 |------|----------------|----------------|--------|
 | Legacy | ausente / inválido | `false` | **solo** legacy `RAW8` (8 chars, sin firma) |
-| Compatible | válido | `false` | `RAW8`, v0 `RAW8.HEX16`, y **v1**; warning/auditoría para `RAW8` y v0 |
-| Strict | válido | `true` | **solo v1** con MAC ligada (`boundMac` obligatorio); **jamás** v0/legacy |
+| Compatible | válido **≥16** chars | `false` | `RAW8`, v0 `RAW8.HEX16`, y **v1**; warning/auditoría para `RAW8` y v0 |
+| Strict | válido **≥32** chars (cualquier `NODE_ENV`) | `true` | **solo v1** con MAC ligada; **jamás** v0/legacy |
 
-**Fail-closed de arranque:** si `CLAIM_STRICT=true` y `CLAIM_SECRET` no es válido
-(mínimos de longitud/política), el proceso **no arranca** en **cualquier**
-`NODE_ENV` (incluyendo `test`/`development`).
+**Validez de `CLAIM_SECRET`:**
+
+- **Strict:** secreto válido = mínimo **32** caracteres en **cualquier**
+  `NODE_ENV` (dev/test/prod). Menos de 32 → fail-closed al arranque.
+- **Compatible** (`CLAIM_STRICT=false`): mínimo **16** caracteres puede servir
+  para firmar/verificar; 16–31 **no** habilita strict.
+
+**Fail-closed de arranque:** si `CLAIM_STRICT=true` y `CLAIM_SECRET` no cumple
+mínimo 32 caracteres (ausente, vacío o corto), el proceso **no arranca** en
+**cualquier** `NODE_ENV`.
 
 ### 5.6 v0 / legacy
 
@@ -175,6 +197,19 @@ de hardware, Secure Boot ni Flash Encryption — todos **fuera de alcance** de F
    - Operador DEBE generar un código nuevo
 5. Auditar + responder credenciales MQTT
 ```
+
+**`updateMany` — where de consume (normative):**
+
+- **Strict:** exigir MAC ligada en el predicado:
+
+  `provisioningBoundMac: macNormalized`
+
+  (igualdad exacta al MAC del request normalizado). **Prohibido** usar
+  `OR: [{ provisioningBoundMac: null }, …]` en strict.
+
+- **Legacy / compatible:** el predicado `OR: [ { provisioningBoundMac: null },
+  { provisioningBoundMac: macNormalized } ]` es **exclusivo** de estos modos
+  (claims sin binding o con binding opcional).
 
 Invariantes:
 
@@ -225,9 +260,10 @@ actuales (`TOKEN_EXPIRED`, `DEVICE_NOT_AUTHORIZED`) para operadores.
 
 ## 6. Acceptance criteria
 
-1. Con `CLAIM_STRICT=true` y secret inválido/ausente, el proceso **falla al
-   arrancar** (dev/test/prod).
-2. Generate en strict exige `boundMac` y emite wire `v1.…` de ≤40 chars.
+1. Con `CLAIM_STRICT=true` y `CLAIM_SECRET` ausente o con menos de 32
+   caracteres, el proceso **falla al arrancar** (dev/test/prod).
+2. Generate en strict exige `boundMac` persistido/normalizado y emite wire
+   `v1.…` de ≤40 chars; firma y consume rechazan `null`/`''` como boundMac.
 3. `POST /provision` en strict acepta solo v1 válido ligado a deviceId + MAC +
    expiry; rechaza legacy/v0.
 4. Firma inválida, expirado, MAC incorrecta y device no autorizado → 401
