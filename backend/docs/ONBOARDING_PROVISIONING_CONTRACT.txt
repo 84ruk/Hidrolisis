@@ -74,3 +74,28 @@ Politica final de errores y reintentos pre-hardware
 - Jitter: agregar hasta 5s por intento para evitar sincronizacion entre dispositivos.
 - Token invalido o expirado: conservar WiFi, no reintentar automaticamente con el mismo token y requerir nuevo token del operador.
 - Response 200 incompleta, JSON invalido o identidad inconsistente: no guardar credenciales remotas, no marcar provisioned y dejar estado coherente segun WiFi persistida.
+
+Addendum 020-F3A — claim authentication hardening
+
+Wire claimToken aceptado por POST /provision (DTO: solo trim; max 40 chars):
+
+- Legacy: RAW8 (A-Z0-9 x8) — solo sin CLAIM_SECRET o en compatible.
+- v0: RAW8.HEX16 — solo compatible (CLAIM_SECRET >=16, CLAIM_STRICT=false).
+- v1: v1.<RAW8>.<SIG_BASE64URL_22> — HMAC-SHA-256 truncado a 16 bytes, Base64URL
+  case-sensitive. Material canónico UTF-8 (sin newline final):
+  v1\nrawToken=<RAW8>\ndeviceId=<Device.deviceId>\nboundMac=<AA:BB:...>\nexpiresAt=<unix>
+
+Modos:
+
+- CLAIM_STRICT=true: CLAIM_SECRET >=32 en cualquier NODE_ENV (fail-closed al boot);
+  solo v1; boundMac persistido obligatorio e igual al MAC del request;
+  updateMany consume con provisioningBoundMac=macNormalized (sin OR null);
+  firma/expiry/MAC/authz → HTTP 401 TOKEN_INVALID.
+- Compatible (secret >=16, strict=false): RAW8, v0 y v1; OR null|mac en consume.
+- Sin secret, strict=false: solo RAW8.
+
+Orden atómico: validar → updateMany consume → rotateCredentials (max 1 por claim).
+Si rotate falla tras consume: BACKEND_UNAVAILABLE; operador genera codigo nuevo.
+
+Firmware SoftAP: claim maxlength/buffer 40; no upper-case del wire v1.
+boundMac es binding operativo, no identidad criptografica.

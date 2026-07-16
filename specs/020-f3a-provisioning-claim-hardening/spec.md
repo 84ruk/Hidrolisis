@@ -1,9 +1,10 @@
 # Spec 020-F3A — Provisioning claim authentication hardening
 
-**Status:** DRAFT — governance only (no implementation in this commit)
+**Status:** IMPLEMENTED — backend claim v1 + consume-before-rotate + firmware maxlength 40
 **Branch:** `feature/020-f3a-provisioning-claim-hardening`
 **Base:** `chore/remove-local-mosquitto-passwd` (`c494bd8`) atop integration snapshot `714cbd2`
 **Predecessor:** 020-F3 claim HMAC v0 (compatible) — residual race and policy gaps
+**Spec freeze commits:** `63375d6`, `e83ba1b`
 
 ---
 
