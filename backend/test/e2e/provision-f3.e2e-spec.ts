@@ -13,7 +13,7 @@ import {
   truncateTenants,
 } from './test-utils';
 import {
-  computeClaimSignature,
+  signClaimV1,
 } from '../../src/provision/claim-token.utils';
 
 const TEST_MAC = 'AA:BB:CC:DD:EE:FF';
@@ -233,7 +233,7 @@ describe('Provisioning F3 — HMAC e2e', () => {
       .send({ boundMac: TEST_MAC })
       .expect(200);
 
-    expect(genRes.body.code).toMatch(/^[A-Z0-9]{8}\.[A-F0-9]{16}$/);
+    expect(genRes.body.code).toMatch(/^v1\.[A-Z0-9]{8}\.[A-Za-z0-9_-]{22}$/);
 
     const provRes = await request(app.getHttpServer())
       .post('/provision')
@@ -247,6 +247,7 @@ describe('Provisioning F3 — HMAC e2e', () => {
     const raw = 'ABCD1234';
     const codeHash = createHash('sha256').update(raw).digest('hex');
     const expiresAt = new Date(Date.now() + 15 * 60_000);
+    const expiresAtUnix = Math.floor(expiresAt.getTime() / 1000);
 
     await prisma.device.create({
       data: {
@@ -256,14 +257,18 @@ describe('Provisioning F3 — HMAC e2e', () => {
         tenantId,
         provisioningCodeHash: codeHash,
         provisioningCodeExpiresAt: expiresAt,
+        provisioningBoundMac: TEST_MAC,
       },
     });
 
-    const badSig = computeClaimSignature(raw, CLAIM_SECRET, '11:22:33:44:55:66');
+    const good = signClaimV1(raw, CLAIM_SECRET, 'prov-hmac-bad', TEST_MAC, expiresAtUnix);
+    const parts = good.split('.');
+    const badWire = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -1)}${parts[2].endsWith('A') ? 'B' : 'A'}`;
+
     const res = await request(app.getHttpServer())
       .post('/provision')
       .send({
-        claimToken: `${raw}.${badSig}`,
+        claimToken: badWire,
         macAddress: TEST_MAC,
       })
       .expect(401);
@@ -273,6 +278,33 @@ describe('Provisioning F3 — HMAC e2e', () => {
 
     const device = await prisma.device.findUnique({ where: { deviceId: 'prov-hmac-bad' } });
     expect(device?.provisioningCodeHash).toBe(codeHash);
+  });
+
+  it('modo strict: case-flip firma → 401', async () => {
+    await seedDevice(prisma, 'prov-hmac-case', { tenantId, isAllowed: true });
+    const genRes = await request(app.getHttpServer())
+      .post('/devices/prov-hmac-case/provision/generate')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ boundMac: TEST_MAC })
+      .expect(200);
+
+    const wire = genRes.body.code as string;
+    const last = wire.slice(-1);
+    const flipped =
+      wire.slice(0, -1) +
+      (last === last.toUpperCase() ? last.toLowerCase() : last.toUpperCase());
+    // If last char is digit, flip an earlier letter in signature
+    const mutated =
+      flipped === wire
+        ? wire.replace(/([A-Za-z])/, (c) =>
+            c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase(),
+          )
+        : flipped;
+
+    await request(app.getHttpServer())
+      .post('/provision')
+      .send({ claimToken: mutated, macAddress: TEST_MAC })
+      .expect(401);
   });
 
   it('modo strict: legacy sin firma → 401', async () => {
@@ -287,6 +319,7 @@ describe('Provisioning F3 — HMAC e2e', () => {
         tenantId,
         provisioningCodeHash: codeHash,
         provisioningCodeExpiresAt: new Date(Date.now() + 15 * 60_000),
+        provisioningBoundMac: TEST_MAC,
       },
     });
 
@@ -364,7 +397,7 @@ describe('Provisioning F3 — HMAC compatible (strict off)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
 
-    expect(genRes.body.code).toContain('.');
+    expect(genRes.body.code).toMatch(/^v1\./);
 
     await request(app.getHttpServer())
       .post('/provision')

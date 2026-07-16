@@ -832,8 +832,9 @@ describe('DevicesService', () => {
       jest.restoreAllMocks();
     });
 
-    it('genera token firmado cuando CLAIM_SECRET está configurado', async () => {
+    it('genera token v1 cuando CLAIM_SECRET está configurado', async () => {
       configMap['provisioning.claimSecret'] = 'devices-test-claim-secret-32chars';
+      configMap['provisioning.claimStrict'] = false;
       mockPrisma.device.findUnique.mockResolvedValue(
         makeDevice({ isAllowed: true }),
       );
@@ -841,10 +842,24 @@ describe('DevicesService', () => {
 
       const result = await service.generateProvisioningCode('reactor-001', 'aa:bb:cc:dd:ee:ff');
 
-      expect(result.code).toMatch(/^[A-Z0-9]{8}\.[A-F0-9]{16}$/);
+      expect(result.code).toMatch(/^v1\.[A-Z0-9]{8}\.[A-Za-z0-9_-]{22}$/);
+    });
+
+    it('strict sin boundMac falla', async () => {
+      configMap['provisioning.claimSecret'] = 'devices-test-claim-secret-32chars';
+      configMap['provisioning.claimStrict'] = true;
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: true }),
+      );
+
+      await expect(service.generateProvisioningCode('reactor-001')).rejects.toThrow(
+        /boundMac es obligatorio/,
+      );
     });
 
     it('genera código sin MAC binding si no se pasa boundMac', async () => {
+      delete configMap['provisioning.claimSecret'];
+      configMap['provisioning.claimStrict'] = false;
       mockPrisma.device.findUnique.mockResolvedValue(
         makeDevice({ isAllowed: true }),
       );
