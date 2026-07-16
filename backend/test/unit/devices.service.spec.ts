@@ -1,11 +1,10 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { DeviceStatus } from '@prisma/client';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DevicesService } from '../../src/devices/devices.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { MqttService } from '../../src/mqtt/mqtt.service';
-import { MQTT_EVENTS, CredentialsAckPayload, OtaStatusPayload } from '../../src/mqtt/mqtt.types';
+import { OtaStatusPayload } from '../../src/mqtt/mqtt.types';
 import { AuditService } from '../../src/audit/audit.service';
 import { ConfigService } from '@nestjs/config';
 import { AlertsService } from '../../src/alerts/alerts.service';
@@ -121,8 +120,6 @@ const mockGateway = {
   emitDeviceUpdate: jest.fn(),
 };
 
-const mockEvents = new EventEmitter2();
-
 const configMap: Record<string, unknown> = {};
 
 const mockConfig = {
@@ -146,7 +143,6 @@ describe('DevicesService', () => {
         DevicesService,
         { provide: PrismaService,         useValue: mockPrisma },
         { provide: MqttService,            useValue: mockMqtt },
-        { provide: EventEmitter2,          useValue: mockEvents },
         { provide: AuditService,           useValue: mockAudit },
         { provide: ConfigService,          useValue: mockConfig },
         { provide: AlertsService,          useValue: mockAlerts },
@@ -908,144 +904,6 @@ describe('DevicesService', () => {
       await expect(
         service.generateProvisioningCode('no-existe'),
       ).rejects.toThrow(NotFoundException);
-    });
-  });
-
-  // ── rotateCredentialsWithHandover (F4-B) ──────────────────────────────────
-
-  describe('rotateCredentialsWithHandover', () => {
-    beforeEach(() => {
-      configMap['mqtt.deviceHost'] = 'broker.local';
-      configMap['mqtt.devicePort'] = 1883;
-      configMap['provisioning.credentialRotationTimeoutMs'] = 200; // timeout corto para tests
-    });
-
-    it('publica credenciales al device con QoS 1 y sin retain', async () => {
-      mockPrisma.device.findUnique.mockResolvedValue(
-        makeDevice({ isAllowed: true }),
-      );
-
-      // Simular ACK del device antes de que llegue el timeout
-      setTimeout(() => {
-        const ack: CredentialsAckPayload = {
-          deviceId:  'reactor-001',
-          rotationId: expect.any(String) as unknown as string,
-          status:    'saved',
-          timestamp: new Date().toISOString(),
-        };
-        // Capturar el rotationId real del publish para emitir el ACK correcto
-      }, 50);
-
-      // Solo verificar que se llama publish (el ACK timing es complejo de simular aquí)
-      const resultPromise = service.rotateCredentialsWithHandover('reactor-001');
-      await resultPromise;
-
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'reactor/reactor-001/credentials',
-        expect.stringContaining('"username":"reactor-001"'),
-        { qos: 1, retain: false },
-      );
-    });
-
-    it('retorna success=false con reason=timeout si no llega ACK', async () => {
-      mockPrisma.device.findUnique.mockResolvedValue(
-        makeDevice({ isAllowed: true }),
-      );
-
-      const result = await service.rotateCredentialsWithHandover('reactor-001');
-
-      expect(result.success).toBe(false);
-      expect(result.reason).toBe('timeout');
-      // No debe haber tocado EMQX ni BD
-      expect(mockEmqx.syncDeviceUser).not.toHaveBeenCalled();
-      expect(mockPrisma.device.update).not.toHaveBeenCalled();
-    });
-
-    it('actualiza EMQX y BD cuando recibe ACK saved', async () => {
-      mockPrisma.device.findUnique.mockResolvedValue(
-        makeDevice({ isAllowed: true }),
-      );
-      mockEmqx.syncDeviceUser.mockResolvedValue(undefined);
-      mockMosquittoLocal.syncDeviceUser.mockResolvedValue(undefined);
-      mockPrisma.device.update.mockResolvedValue(makeDevice({ isAllowed: true }));
-
-      // Capturar el rotationId del publish para emitir un ACK válido
-      let capturedRotationId = '';
-      mockMqtt.publish.mockImplementation(
-        (_topic: string, payload: string) => {
-          const parsed = JSON.parse(payload) as { rotationId: string };
-          capturedRotationId = parsed.rotationId;
-          // Emitir ACK tras 30ms
-          setTimeout(() => {
-            mockEvents.emit(MQTT_EVENTS.CREDENTIALS_ACK, {
-              deviceId:   'reactor-001',
-              rotationId: capturedRotationId,
-              status:     'saved',
-              timestamp:  new Date().toISOString(),
-            } satisfies CredentialsAckPayload);
-          }, 30);
-        },
-      );
-
-      const result = await service.rotateCredentialsWithHandover('reactor-001');
-
-      expect(result.success).toBe(true);
-      expect(mockEmqx.syncDeviceUser).toHaveBeenCalledWith(
-        'reactor-001',
-        expect.any(String),
-      );
-      expect(mockPrisma.device.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { deviceId: 'reactor-001' },
-          data: expect.objectContaining({ deviceSecretUpdatedAt: expect.any(Date) }),
-        }),
-      );
-    });
-
-    it('retorna success=false si device envía status=error', async () => {
-      mockPrisma.device.findUnique.mockResolvedValue(
-        makeDevice({ isAllowed: true }),
-      );
-
-      let capturedRotationId = '';
-      mockMqtt.publish.mockImplementation(
-        (_topic: string, payload: string) => {
-          const parsed = JSON.parse(payload) as { rotationId: string };
-          capturedRotationId = parsed.rotationId;
-          setTimeout(() => {
-            mockEvents.emit(MQTT_EVENTS.CREDENTIALS_ACK, {
-              deviceId:   'reactor-001',
-              rotationId: capturedRotationId,
-              status:     'error',
-              timestamp:  new Date().toISOString(),
-            } satisfies CredentialsAckPayload);
-          }, 30);
-        },
-      );
-
-      const result = await service.rotateCredentialsWithHandover('reactor-001');
-
-      expect(result.success).toBe(false);
-      expect(result.reason).toMatch(/device_error/);
-      expect(mockEmqx.syncDeviceUser).not.toHaveBeenCalled();
-    });
-
-    it('lanza NotFoundException si device no existe', async () => {
-      mockPrisma.device.findUnique.mockResolvedValue(null);
-
-      await expect(
-        service.rotateCredentialsWithHandover('no-existe'),
-      ).rejects.toThrow(NotFoundException);
-    });
-
-    it('lanza BadRequestException si device no está aprobado', async () => {
-      mockPrisma.device.findUnique.mockResolvedValue(
-        makeDevice({ isAllowed: false }),
-      );
-
-      await expect(
-        service.rotateCredentialsWithHandover('reactor-001'),
-      ).rejects.toThrow(BadRequestException);
     });
   });
 });

@@ -9,21 +9,6 @@
 
 using CommandHandler      = std::function<void(const char* cmd, const JsonDocument& payload)>;
 using ConfigHandler       = std::function<void(const RuntimeConfig& cfg, int configVersion)>;
-/**
- * Invocado cuando el backend envía nuevas credenciales MQTT (F4-B).
- *
- * El handler debe:
- *   1. Guardar las nuevas credenciales en NVS (MqttCredStore::save).
- *   2. Llamar a mqtt.publishCredentialsAck(rotationId, "saved").
- *   3. Programar un reinicio del cliente MQTT (o reconectar).
- *
- * Firma: rotationId, newUsername, newPassword, newHost, newPort
- */
-using CredentialsHandler  = std::function<void(const char* rotationId,
-                                                const char* newUsername,
-                                                const char* newPassword,
-                                                const char* newHost,
-                                                uint16_t    newPort)>;
 
 /** F4 lifecycle: prepare {rotationId, password} — no loguear password. */
 using LifecyclePrepareHandler  = std::function<void(const char* rotationId, const char* password)>;
@@ -52,6 +37,7 @@ using OtaHandler = std::function<void(const JsonDocument& payload)>;
  *   reactor/{deviceId}/command      QoS 1
  *   reactor/{deviceId}/config       QoS 1
  *   reactor/{deviceId}/ota/trigger  QoS 1
+ *   reactor/{deviceId}/credentials/{prepare|commit|finalize|abort}  QoS 1
  */
 class MqttManager {
 public:
@@ -65,7 +51,7 @@ public:
     /**
      * Actualiza las credenciales MQTT y fuerza reconexión.
      * No re-inicializa WiFi — asume que ya está conectada.
-     * Usar tras una rotación de credenciales (F4-B).
+     * Usar tras commit del lifecycle F4 (pending → sesión activa).
      */
     void updateCredentials(const char* broker, uint16_t port,
                            const char* mqttUser, const char* mqttPassword);
@@ -76,7 +62,6 @@ public:
 
     void setCommandHandler(CommandHandler handler)           { _commandHandler      = handler; }
     void setConfigHandler(ConfigHandler handler)             { _configHandler       = handler; }
-    void setCredentialsHandler(CredentialsHandler handler)   { _credentialsHandler  = handler; }
     void setLifecyclePrepareHandler(LifecyclePrepareHandler h)   { _lifecyclePrepareHandler  = h; }
     void setLifecycleCommitHandler(LifecycleCommitHandler h)     { _lifecycleCommitHandler   = h; }
     void setLifecycleFinalizeHandler(LifecycleFinalizeHandler h) { _lifecycleFinalizeHandler = h; }
@@ -107,13 +92,6 @@ public:
                           const char* reason         = nullptr,
                           const char* rejectedFields = nullptr);
 
-    /**
-     * Publica ACK de rotación de credenciales en reactor/{deviceId}/credentials/ack (QoS 1).
-     * status: "saved" | "error"
-     * Llamar DESPUÉS de guardar las nuevas credenciales en NVS.
-     */
-    void publishCredentialsAck(const char* rotationId, const char* status);
-
     /** F4: device → backend credentials/saved|connected|finalized (QoS 1, retain=false). */
     void publishCredentialsSaved(const char* rotationId, const char* status);
     void publishCredentialsConnected(const char* rotationId);
@@ -135,7 +113,6 @@ private:
     PubSubClient     _client;
     CommandHandler      _commandHandler;
     ConfigHandler       _configHandler;
-    CredentialsHandler  _credentialsHandler;
     LifecyclePrepareHandler  _lifecyclePrepareHandler;
     LifecycleCommitHandler   _lifecycleCommitHandler;
     LifecycleFinalizeHandler _lifecycleFinalizeHandler;
@@ -167,7 +144,6 @@ private:
 
     void handleCommand(const char* cmd, const JsonDocument& doc);
     void handleConfig(const JsonDocument& doc);
-    void handleCredentials(const JsonDocument& doc);
     void handleLifecyclePrepare(const JsonDocument& doc);
     void handleLifecycleCommit(const JsonDocument& doc);
     void handleLifecycleFinalize(const JsonDocument& doc);

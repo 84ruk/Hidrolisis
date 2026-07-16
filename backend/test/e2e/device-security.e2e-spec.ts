@@ -170,11 +170,12 @@ describe('Device security (e2e)', () => {
     expect(device?.pendingConfigVersion).toBeNull();
   });
 
-  // ── Rotación de credenciales — credentials/ack (F4-B) ────────────────────
+  // ── Credential lifecycle inbound (F4) — credentials/saved ─────────────────
 
-  it('emite evento CREDENTIALS_ACK cuando el device responde al credentials push', async () => {
+  it('emite CREDENTIALS_SAVED cuando el device publica credentials/saved', async () => {
     const events = app.get(EventEmitter2);
     const { MQTT_EVENTS } = await import('../../src/mqtt/mqtt.types');
+    const rotationId = 'a1b2c3d4e5f6789012345678abcdef01';
 
     await prisma.device.create({
       data: {
@@ -185,29 +186,28 @@ describe('Device security (e2e)', () => {
       },
     });
 
-    let receivedAck: unknown = null;
-    events.once(MQTT_EVENTS.CREDENTIALS_ACK, (payload) => {
-      receivedAck = payload;
+    let received: unknown = null;
+    events.once(MQTT_EVENTS.CREDENTIALS_SAVED, (payload) => {
+      received = payload;
     });
 
     await (mqtt as any).handleMessage(
-      'reactor/reactor-cred-001/credentials/ack',
+      'reactor/reactor-cred-001/credentials/saved',
       Buffer.from(JSON.stringify({
-        deviceId:   'reactor-cred-001',
-        rotationId: 'abc123',
+        rotationId,
         status:     'saved',
-        timestamp:  new Date().toISOString(),
       })),
     );
 
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(receivedAck).not.toBeNull();
-    expect((receivedAck as any).rotationId).toBe('abc123');
-    expect((receivedAck as any).status).toBe('saved');
+    expect(received).not.toBeNull();
+    expect((received as any).deviceId).toBe('reactor-cred-001');
+    expect((received as any).rotationId).toBe(rotationId);
+    expect((received as any).status).toBe('saved');
   });
 
-  it('descarta credentials/ack con payload inválido (sin rotationId)', async () => {
+  it('descarta credentials/saved sin rotationId', async () => {
     const events = app.get(EventEmitter2);
     const { MQTT_EVENTS } = await import('../../src/mqtt/mqtt.types');
 
@@ -220,24 +220,19 @@ describe('Device security (e2e)', () => {
       },
     });
 
-    let ackEmitted = false;
-    events.once(MQTT_EVENTS.CREDENTIALS_ACK, () => { ackEmitted = true; });
+    let emitted = false;
+    events.once(MQTT_EVENTS.CREDENTIALS_SAVED, () => { emitted = true; });
 
     await (mqtt as any).handleMessage(
-      'reactor/reactor-cred-002/credentials/ack',
-      Buffer.from(JSON.stringify({
-        deviceId:  'reactor-cred-002',
-        // rotationId missing
-        status:    'saved',
-        timestamp: new Date().toISOString(),
-      })),
+      'reactor/reactor-cred-002/credentials/saved',
+      Buffer.from(JSON.stringify({ status: 'saved' })),
     );
 
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(ackEmitted).toBe(false);
+    expect(emitted).toBe(false);
   });
 
-  it('descarta credentials/ack con status desconocido', async () => {
+  it('no procesa topic legacy credentials/ack (F4-B retirado)', async () => {
     const events = app.get(EventEmitter2);
     const { MQTT_EVENTS } = await import('../../src/mqtt/mqtt.types');
 
@@ -250,20 +245,20 @@ describe('Device security (e2e)', () => {
       },
     });
 
-    let ackEmitted = false;
-    events.once(MQTT_EVENTS.CREDENTIALS_ACK, () => { ackEmitted = true; });
+    let savedEmitted = false;
+    events.once(MQTT_EVENTS.CREDENTIALS_SAVED, () => { savedEmitted = true; });
 
     await (mqtt as any).handleMessage(
       'reactor/reactor-cred-003/credentials/ack',
       Buffer.from(JSON.stringify({
-        deviceId:   'reactor-cred-003',
         rotationId: 'xyz',
-        status:     'unknown_status',  // inválido
+        status:     'saved',
         timestamp:  new Date().toISOString(),
       })),
     );
 
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(ackEmitted).toBe(false);
+    expect(savedEmitted).toBe(false);
+    expect(MQTT_EVENTS).not.toHaveProperty('CREDENTIALS_ACK');
   });
 });

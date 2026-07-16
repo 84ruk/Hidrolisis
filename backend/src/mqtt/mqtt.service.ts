@@ -12,7 +12,6 @@ import {
   EventPayload,
   HeartbeatPayload,
   ConfigAckPayload,
-  CredentialsAckPayload,
   CredentialsLifecycleInboundPayload,
   OtaStatusPayload,
 } from './mqtt.types';
@@ -107,8 +106,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     // Gestión de dispositivos
     this.client.subscribe('reactor/+/heartbeat',         { qos: 0 });
     this.client.subscribe('reactor/+/config/ack',        { qos: 1 });
-    // Rotación de credenciales (F4-B legacy + F4 lifecycle)
-    this.client.subscribe('reactor/+/credentials/ack',       { qos: 1 });
+    // Credential lifecycle F4 (inbound device → backend)
     this.client.subscribe('reactor/+/credentials/saved',     { qos: 1 });
     this.client.subscribe('reactor/+/credentials/connected', { qos: 1 });
     this.client.subscribe('reactor/+/credentials/finalized', { qos: 1 });
@@ -187,11 +185,6 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       if (!(await this.isDeviceAllowed(deviceId))) return;
       if (!this.isValidConfigAckPayload(data)) return;
       this.events.emit(MQTT_EVENTS.CONFIG_ACK, { deviceId, ...data } as ConfigAckPayload);
-
-    } else if (topic.endsWith('/credentials/ack')) {
-      if (!(await this.isDeviceAllowed(deviceId))) return;
-      if (!this.isValidCredentialsAckPayload(data)) return;
-      this.events.emit(MQTT_EVENTS.CREDENTIALS_ACK, { deviceId, ...data } as CredentialsAckPayload);
 
     } else if (credentialsInboundKind(topic)) {
       if (!(await this.isDeviceAllowed(deviceId))) return;
@@ -340,19 +333,6 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     }
     if (data['configHash'] !== undefined && typeof data['configHash'] !== 'string') {
       this.logger.warn('Config ACK payload invalid configHash');
-      return false;
-    }
-    return true;
-  }
-
-  private isValidCredentialsAckPayload(data: Record<string, unknown>): boolean {
-    if (!this.isValidTimestamp(data['timestamp'])) return false;
-    if (typeof data['rotationId'] !== 'string' || !data['rotationId']) {
-      this.logger.warn('Credentials ACK payload missing rotationId');
-      return false;
-    }
-    if (data['status'] !== 'saved' && data['status'] !== 'error') {
-      this.logger.warn('Credentials ACK payload invalid status');
       return false;
     }
     return true;

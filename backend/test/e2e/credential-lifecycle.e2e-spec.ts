@@ -477,6 +477,13 @@ describe('Credential lifecycle E2E (C6) — enabled', () => {
     expect(String(code)).toMatch(/HARD_ROTATE|GONE|disabled/i);
   });
 
+  it('10b. ruta legacy F4-B POST …/rotate-credentials ya no existe', async () => {
+    await request(app.getHttpServer())
+      .post(`/devices/${DEVICE}/rotate-credentials`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(404);
+  });
+
   it('11. recovery pending_finalize reintenta finalize sin plaintext', async () => {
     const started = await startLifecycle();
     await lifecycle.handleSaved(DEVICE, started.rotationId, 'saved');

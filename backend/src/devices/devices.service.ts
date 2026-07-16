@@ -7,7 +7,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
+import { OnEvent } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { MqttService } from '../mqtt/mqtt.service';
 import { ReactorGateway } from '../reactor/reactor.gateway';
@@ -15,7 +15,6 @@ import {
   MQTT_EVENTS,
   HeartbeatPayload,
   ConfigAckPayload,
-  CredentialsAckPayload,
   OtaStatusPayload,
 } from '../mqtt/mqtt.types';
 import { UpdateDeviceConfigDto } from './dto/update-device-config.dto';
@@ -85,7 +84,6 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mqtt: MqttService,
-    private readonly events: EventEmitter2,
     private readonly audit: AuditService,
     private readonly alerts: AlertsService,
     private readonly config: ConfigService,
@@ -643,121 +641,6 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     await this.mosquittoLocal.syncDeviceUser(deviceId, secret);
 
     return { deviceId, secret, rotatedAt };
-  }
-
-  /**
-   * Rota las credenciales MQTT con handover graceful (F4-B).
-   *
-   * Flujo:
-   *   1. Genera nuevo password y publica en reactor/{id}/credentials (QoS 1, no retain).
-   *   2. Espera ACK del device en reactor/{id}/credentials/ack (timeout configurable).
-   *   3. Si ACK con status="saved" → actualiza EMQX y BD (invalida credenciales antiguas).
-   *   4. Si timeout o ACK con status="error" → cancela (device mantiene credenciales actuales).
-   *
-   * Garantías:
-   *   - El device nunca queda sin credenciales válidas (old o new siempre funciona).
-   *   - Si EMQX falla en el paso 3, se revierten los cambios de BD y se lanza excepción.
-   *   - El nuevo password nunca se almacena en la BD en claro.
-   *
-   * @returns rotationId para seguimiento, y si fue exitosa.
-   */
-  async rotateCredentialsWithHandover(
-    deviceId: string,
-  ): Promise<{ rotationId: string; success: boolean; reason?: string }> {
-    const device = await this.prisma.device.findUnique({ where: { deviceId } });
-    if (!device) throw new NotFoundException(`Device ${deviceId} no encontrado`);
-    if (!device.isAllowed) {
-      throw new BadRequestException('El dispositivo debe estar aprobado antes de rotar credenciales');
-    }
-
-    const rotationId = randomBytes(16).toString('hex');
-    const newSecret  = randomBytes(24).toString('hex');
-    const timeoutMs  = this.config.get<number>('provisioning.credentialRotationTimeoutMs') ?? 30_000;
-
-    const mqttHost = this.config.get<string>('mqtt.deviceHost') ?? 'localhost';
-    const mqttPort = this.config.get<number>('mqtt.devicePort') ?? 1883;
-
-    // Paso 1: Publicar nuevas credenciales al device (mientras sigue conectado con las viejas)
-    // NUNCA con retain=true — no queremos que este mensaje persista en el broker.
-    const credentialsTopic = `reactor/${deviceId}/credentials`;
-    this.mqtt.publish(
-      credentialsTopic,
-      JSON.stringify({
-        rotationId,
-        username: deviceId,
-        password: newSecret,
-        host:     mqttHost,
-        port:     mqttPort,
-      }),
-      { qos: 1, retain: false },
-    );
-
-    this.logger.log(`Rotación ${rotationId.substring(0, 8)}... iniciada para ${deviceId} — esperando ACK (${timeoutMs}ms)`);
-
-    // Paso 2: Esperar ACK del device
-    const ack = await this.waitForCredentialsAck(deviceId, rotationId, timeoutMs);
-
-    if (!ack) {
-      this.logger.warn(`Rotación ${rotationId.substring(0, 8)}... timeout para ${deviceId} — credenciales antiguas siguen vigentes`);
-      return { rotationId, success: false, reason: 'timeout' };
-    }
-
-    if (ack.status !== 'saved') {
-      this.logger.warn(`Rotación ${rotationId.substring(0, 8)}... rechazada por ${deviceId} (status: ${ack.status})`);
-      return { rotationId, success: false, reason: `device_error:${ack.status}` };
-    }
-
-    // Paso 3: Device guardó las nuevas credenciales → actualizar EMQX y BD
-    // Si EMQX falla aquí, el device ya tiene las nuevas credenciales en NVS.
-    // Esto significa un período de inconsistencia: el device tendrá new creds pero
-    // EMQX aún valida con old creds. El admin deberá reintentar la rotación.
-    await this.emqx.syncDeviceUser(deviceId, newSecret);
-
-    const secretHash = await argon2.hash(newSecret);
-    await this.prisma.device.update({
-      where: { deviceId },
-      data: {
-        deviceSecret:            secretHash,
-        deviceSecretUpdatedAt:   new Date(),
-      },
-    });
-
-    await this.mosquittoLocal.syncDeviceUser(deviceId, newSecret);
-
-    this.logger.log(`Rotación ${rotationId.substring(0, 8)}... completada para ${deviceId}`);
-    return { rotationId, success: true };
-  }
-
-  /**
-   * Espera el ACK del device para una rotación específica usando EventEmitter2.
-   * Retorna el payload del ACK o null si se agota el timeout.
-   */
-  private waitForCredentialsAck(
-    deviceId: string,
-    rotationId: string,
-    timeoutMs: number,
-  ): Promise<CredentialsAckPayload | null> {
-    return new Promise((resolve) => {
-      let resolved = false;
-
-      const handler = (payload: CredentialsAckPayload) => {
-        if (payload.deviceId !== deviceId || payload.rotationId !== rotationId) return;
-        if (resolved) return;
-        resolved = true;
-        clearTimeout(timer);
-        this.events.removeListener(MQTT_EVENTS.CREDENTIALS_ACK, handler);
-        resolve(payload);
-      };
-
-      const timer = setTimeout(() => {
-        if (resolved) return;
-        resolved = true;
-        this.events.removeListener(MQTT_EVENTS.CREDENTIALS_ACK, handler);
-        resolve(null);
-      }, timeoutMs);
-
-      this.events.on(MQTT_EVENTS.CREDENTIALS_ACK, handler);
-    });
   }
 
   /**

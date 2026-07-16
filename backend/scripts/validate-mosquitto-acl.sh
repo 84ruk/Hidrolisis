@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# validate-mosquitto-acl.sh — Smoke test estático del ACL Mosquitto (F2-020).
+# validate-mosquitto-acl.sh — Smoke test estático del ACL Mosquitto (F2-020 / F4).
 #
 # Verifica que mosquitto/acl.conf incluya los topics mínimos del contrato MQTT
-# sin wildcards amplios innecesarios (p. ej. ota/#).
+# lifecycle F4, sin topics legacy F4-B ni wildcards amplios (p. ej. ota/#).
 #
 # Uso (desde raíz del repo):
 #   ./backend/scripts/validate-mosquitto-acl.sh
@@ -20,12 +20,17 @@ if [[ ! -f "${ACL}" ]]; then
 fi
 
 REQUIRED=(
-  "topic read reactor/+/credentials/ack"
+  "topic read reactor/+/credentials/saved"
+  "topic read reactor/+/credentials/connected"
+  "topic read reactor/+/credentials/finalized"
   "topic read reactor/+/ota/status"
-  "topic write reactor/+/credentials"
+  "topic write reactor/+/credentials/prepare"
+  "topic write reactor/+/credentials/commit"
+  "topic write reactor/+/credentials/finalize"
+  "topic write reactor/+/credentials/abort"
   "topic write reactor/+/ota/trigger"
-  "pattern read reactor/%u/credentials"
-  "pattern write reactor/%u/credentials/ack"
+  "pattern read reactor/%u/credentials/prepare"
+  "pattern write reactor/%u/credentials/saved"
   "pattern write reactor/%u/ota/status"
   "topic read reactor/+/telemetry"
   "topic read reactor/+/alarm"
@@ -33,10 +38,6 @@ REQUIRED=(
   "topic write reactor/+/config"
   "pattern write reactor/%u/heartbeat"
   "pattern write reactor/%u/config/ack"
-)
-
-FORBIDDEN=(
-  "ota/#"
 )
 
 fail=0
@@ -48,12 +49,23 @@ for line in "${REQUIRED[@]}"; do
   fi
 done
 
-for pattern in "${FORBIDDEN[@]}"; do
-  if grep -qF "${pattern}" "${ACL}"; then
-    echo "FORBIDDEN wildcard present: ${pattern}"
-    fail=1
-  fi
-done
+# Legacy F4-B must be absent
+if grep -qxF 'topic write reactor/+/credentials' "${ACL}"; then
+  echo "FORBIDDEN legacy: topic write reactor/+/credentials"
+  fail=1
+fi
+if grep -qxF 'pattern read reactor/%u/credentials' "${ACL}"; then
+  echo "FORBIDDEN legacy: pattern read reactor/%u/credentials"
+  fail=1
+fi
+if grep -qF 'credentials/ack' "${ACL}"; then
+  echo "FORBIDDEN legacy: credentials/ack"
+  fail=1
+fi
+if grep -qF 'ota/#' "${ACL}"; then
+  echo "FORBIDDEN wildcard present: ota/#"
+  fail=1
+fi
 
 if [[ "${fail}" -ne 0 ]]; then
   echo ""

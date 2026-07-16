@@ -61,8 +61,6 @@ void MqttManager::mqttCallback(char* topic, byte* payload, unsigned int length) 
         _instance->handleLifecycleFinalize(doc);
     } else if (topicStr == topicCredentialsAbort(id)) {
         _instance->handleLifecycleAbort(doc);
-    } else if (topicStr == topicCredentials(id)) {
-        _instance->handleCredentials(doc);
     } else if (topicStr == topicOtaTrigger(id)) {
         _instance->handleOta(doc);
     }
@@ -213,12 +211,11 @@ void MqttManager::connectMqtt() {
         _client.subscribe(topicCommand(_mqttUser).c_str(),     1);
         _client.subscribe(topicConfig(_mqttUser).c_str(),      1);
         _client.subscribe(topicOtaTrigger(_mqttUser).c_str(),  1);
-        _client.subscribe(topicCredentials(_mqttUser).c_str(), 1);  // F4-B legacy
         _client.subscribe(topicCredentialsPrepare(_mqttUser).c_str(),  1);
         _client.subscribe(topicCredentialsCommit(_mqttUser).c_str(),   1);
         _client.subscribe(topicCredentialsFinalize(_mqttUser).c_str(), 1);
         _client.subscribe(topicCredentialsAbort(_mqttUser).c_str(),    1);
-        LOG_VERBOSE("[MQTT] Suscrito a command/config/ota/credentials(+lifecycle)\n");
+        LOG_VERBOSE("[MQTT] Suscrito a command/config/ota/credentials lifecycle\n");
     } else {
         LOG_INFO(" error (rc=%d)\n", _client.state());
     }
@@ -380,62 +377,6 @@ void MqttManager::publishHeartbeat(const char* firmwareVersion,
     serializeJson(doc, buf, sizeof(buf));
     _client.publish(topicHeartbeat(_mqttUser).c_str(), buf);  // QoS 0
     LOG_INFO("[HB] Heartbeat v%d heap=%u\n", configVersion, freeHeapBytes);
-}
-
-// ─── handleCredentials ────────────────────────────────────────────────────────
-/**
- * Invocado cuando el backend envía nuevas credenciales MQTT (F4-B).
- *
- * Protocolo:
- *   1. Backend publica { rotationId, username, password, host, port }
- *      en reactor/{id}/credentials (QoS 1, NOT retained).
- *   2. El device guarda en NVS (via _credentialsHandler, que usa atomic slots).
- *   3. El device publica ACK con publishCredentialsAck(rotationId, "saved").
- *   4. El backend recibe ACK → actualiza EMQX → el device reconecta.
- *
- * Si el handler no está registrado, se ignora el mensaje y no se publica ACK.
- * El backend reintentará si no recibe ACK dentro del timeout configurado.
- */
-void MqttManager::handleCredentials(const JsonDocument& doc) {
-    const char* rotationId = doc["rotationId"] | "";
-    const char* username   = doc["username"]   | "";
-    const char* password   = doc["password"]   | "";
-    const char* host       = doc["host"]       | "";
-    const int   port       = doc["port"]       | (int)MQTT_PORT_DEFAULT;
-
-    if (strlen(rotationId) == 0 || strlen(username) == 0 ||
-        strlen(password)   == 0 || strlen(host)     == 0) {
-        LOG_INFO("[CRED] Payload de credenciales incompleto — ignorando\n");
-        return;
-    }
-
-    LOG_INFO("[CRED] Rotacion recibida (rotationId: %.8s...) host: %s:%d usuario: %s\n",
-             rotationId, host, port, username);
-    LOG_SENSITIVE("newPassword", password);
-
-    if (!_credentialsHandler) {
-        LOG_INFO("[CRED] Sin handler registrado — ignorando rotacion\n");
-        return;
-    }
-
-    _credentialsHandler(rotationId, username, password, host, (uint16_t)port);
-    // El handler es responsable de llamar publishCredentialsAck() y reconectar.
-}
-
-void MqttManager::publishCredentialsAck(const char* rotationId, const char* status) {
-    if (!_client.connected()) return;
-
-    JsonDocument doc;
-    doc["deviceId"]        = _mqttUser;
-    doc["rotationId"]      = rotationId;
-    doc["status"]          = status;
-    doc["timestamp"]       = getTimestamp();
-    doc["firmwareVersion"] = FIRMWARE_VERSION;
-
-    char buf[256];
-    serializeJson(doc, buf, sizeof(buf));
-    _client.publish(topicCredentialsAck(_mqttUser).c_str(), buf, false);
-    LOG_INFO("[CRED] ACK: %s (rotationId: %.8s...)\n", status, rotationId);
 }
 
 void MqttManager::handleLifecyclePrepare(const JsonDocument& doc) {

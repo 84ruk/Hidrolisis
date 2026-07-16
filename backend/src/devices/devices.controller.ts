@@ -225,46 +225,6 @@ export class DevicesController {
   }
 
   /**
-   * Rota las credenciales MQTT del dispositivo con handover graceful (F4-B).
-   *
-   * Flujo:
-   *   1. Genera nuevo password y lo publica al device via MQTT (QoS 1, no retain).
-   *   2. Espera ACK del device (default: 30 s).
-   *   3. Si ACK recibido → actualiza EMQX + BD.
-   *   4. Si timeout → no modifica nada, las credenciales antiguas siguen vigentes.
-   *
-   * El device debe estar ONLINE para que el handover sea exitoso.
-   * Si está OFFLINE, usar este endpoint de todas formas: la rotación fallará con timeout
-   * y las credenciales antiguas permanecerán activas hasta el próximo reintento.
-   */
-  @Post(':deviceId/rotate-credentials')
-  @Roles(Role.ADMIN, Role.SUPERADMIN)
-  @HttpCode(HttpStatus.OK)
-  async rotateCredentialsGraceful(
-    @Param('deviceId') deviceId: string,
-    @CurrentUser() actor: UserResponse,
-    @Req() req: Request,
-  ) {
-    await assertTenantAccessToDevice(this.prisma, actor, deviceId);
-    const result = await this.devices.rotateCredentialsWithHandover(deviceId);
-    const { ipAddress, userAgent } = getRequestMetadata(req);
-    await this.audit.log({
-      actor,
-      action: 'device.credentials.rotated',
-      entity: 'Device',
-      entityId: deviceId,
-      metadata: {
-        rotationId: result.rotationId,
-        success:    result.success,
-        reason:     result.reason ?? null,
-      },
-      ipAddress,
-      userAgent,
-    });
-    return result;
-  }
-
-  /**
    * Revoca el acceso del dispositivo y limpia credenciales.
    */
   @Post(':deviceId/revoke')

@@ -29,13 +29,7 @@ inline String topicOtaTrigger(const char* id) { return String("reactor/") + id +
 /** Status OTA publicado por el device (QoS 1). */
 inline String topicOtaStatus (const char* id) { return String("reactor/") + id + "/ota/status";   }
 
-// ── Rotación de credenciales (F4-B legacy + F4 lifecycle) ─────────────────────
-/** Backend → device: nuevas credenciales MQTT F4-B (QoS 1, NUNCA retain). */
-inline String topicCredentials   (const char* id) { return String("reactor/") + id + "/credentials";     }
-
-/** Device → backend: ACK de credenciales guardadas F4-B (QoS 1). */
-inline String topicCredentialsAck(const char* id) { return String("reactor/") + id + "/credentials/ack"; }
-
+// ── Rotación de credenciales (F4 lifecycle) ──────────────────────────────────
 /** Backend → device: prepare lifecycle (rotationId + password). */
 inline String topicCredentialsPrepare (const char* id) { return String("reactor/") + id + "/credentials/prepare";  }
 /** Backend → device: commit — usar pending. */

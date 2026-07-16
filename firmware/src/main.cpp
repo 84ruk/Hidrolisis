@@ -95,22 +95,6 @@ static void handleConfigPush(const RuntimeConfig& candidate, int configVersion) 
     Serial.printf("[CFG] Config v%d aplicada OK\n", configVersion);
 }
 
-// ─── Handler de rotación de credenciales MQTT (F4-B) ─────────────────────────
-/**
- * Invocado cuando el backend envía nuevas credenciales MQTT.
- *
- * Flujo:
- *   1. Guardar nuevas credenciales en NVS (slot atómico)
- *   2. Publicar ACK ("saved") para que el backend revoque las antiguas
- *   3. Marcar pendiente de reconexión — se procesa en loop() en el siguiente tick
- *
- * La reconexión no ocurre aquí directamente porque estamos dentro del callback
- * de PubSubClient, y llamar a _client.disconnect() dentro del callback puede
- * causar comportamiento indefinido.
- */
-static bool _credentialsPendingReconnect = false;
-static MqttCredentials _pendingNewCreds{};
-
 // ── F4 credential lifecycle (NVS-A) ───────────────────────────────────────────
 static CredentialLifecycleState _lifeState{};
 static bool _lifeReconnectPending = false;
@@ -184,38 +168,6 @@ static void handleLifecycleAbort(const char* rotationId) {
     if (_lifeReconnectCreds.provisioned) {
         _lifeReconnectPending = true;
     }
-}
-
-static void handleCredentialsRotation(const char* rotationId,
-                                       const char* newUsername,
-                                       const char* newPassword,
-                                       const char* newHost,
-                                       uint16_t    newPort) {
-    // Construir nuevas credenciales
-    MqttCredentials newCreds{};
-    strncpy(newCreds.host,     newHost,     sizeof(newCreds.host)     - 1);
-    strncpy(newCreds.username, newUsername, sizeof(newCreds.username) - 1);
-    strncpy(newCreds.password, newPassword, sizeof(newCreds.password) - 1);
-    newCreds.port        = newPort;
-    newCreds.provisioned = true;
-
-    // Obtener versión actual para incrementar
-    const uint32_t newVersion = (uint32_t)nvsConfig.getVersion() + 1;
-
-    if (!MqttCredStore::save(newCreds, newVersion)) {
-        LOG_INFO("[CRED] Error guardando nuevas credenciales en NVS\n");
-        mqtt.publishCredentialsAck(rotationId, "error");
-        return;
-    }
-
-    LOG_INFO("[CRED] Nuevas credenciales guardadas en NVS v%u\n", newVersion);
-
-    // Publicar ACK — el backend procederá a revocar las credenciales antiguas en EMQX
-    mqtt.publishCredentialsAck(rotationId, "saved");
-
-    // Guardar para reconexión y marcar flag — se procesa en loop()
-    _pendingNewCreds             = newCreds;
-    _credentialsPendingReconnect = true;
 }
 
 // ─── Handler de comandos MQTT ─────────────────────────────────────────────────
@@ -442,7 +394,6 @@ void setup() {
     // ── 4. MQTT ───────────────────────────────────────────────────────────────
     mqtt.setCommandHandler(handleCommand);
     mqtt.setConfigHandler(handleConfigPush);
-    mqtt.setCredentialsHandler(handleCredentialsRotation);  // F4-B legacy
     mqtt.setLifecyclePrepareHandler(handleLifecyclePrepare);
     mqtt.setLifecycleCommitHandler(handleLifecycleCommit);
     mqtt.setLifecycleFinalizeHandler(handleLifecycleFinalize);
@@ -480,16 +431,6 @@ void setup() {
 // ─── Loop ─────────────────────────────────────────────────────────────────────
 void loop() {
     mqtt.loop();
-
-    // ── Reconexión tras rotación de credenciales (F4-B) ───────────────────────
-    // El flag se activa en handleCredentialsRotation() (dentro del callback MQTT).
-    // Aquí estamos fuera del callback, por lo que es seguro desconectar y reconectar.
-    if (_credentialsPendingReconnect) {
-        _credentialsPendingReconnect = false;
-        LOG_INFO("[CRED] Reconectando con nuevas credenciales...\n");
-        mqtt.updateCredentials(_pendingNewCreds.host, _pendingNewCreds.port,
-                               _pendingNewCreds.username, _pendingNewCreds.password);
-    }
 
     // ── F4 lifecycle: timeout / reconnect / connected ─────────────────────────
     {
