@@ -70,9 +70,32 @@ void test_timeout_pre_finalize_reverts_to_active() {
     TEST_ASSERT_TRUE(to.accepted);
     TEST_ASSERT_TRUE(to.changed);
     TEST_ASSERT_EQUAL((int)CredentialLifecyclePhase::Active, (int)s.phase);
-    TEST_ASSERT_FALSE(s.pendingPresent);
+    // C5: pending se CONSERVA para finalize tardío
+    TEST_ASSERT_TRUE(s.pendingPresent);
+    TEST_ASSERT_FALSE(s.pendingEnabled);
     TEST_ASSERT_FALSE(credentialLifecycleShouldUsePending(s));
     TEST_ASSERT_TRUE(s.fallbackAllowed);
+    TEST_ASSERT_EQUAL_STRING(RID, s.rotationId);
+}
+
+void test_late_finalize_after_timeout_fallback() {
+    auto s = fresh();
+    credentialLifecycleOnPrepare(s, RID, true);
+    credentialLifecycleOnCommit(s, RID, 0, 1000);
+    credentialLifecycleOnTimeout(s, 1000);
+
+    TEST_ASSERT_TRUE(s.pendingPresent);
+    TEST_ASSERT_EQUAL((int)CredentialLifecyclePhase::Active, (int)s.phase);
+
+    auto finFail = credentialLifecycleOnFinalize(s, RID, false);
+    TEST_ASSERT_TRUE(finFail.accepted);
+    TEST_ASSERT_FALSE(finFail.emitFinalized);
+    TEST_ASSERT_TRUE(s.pendingPresent);
+
+    auto finOk = credentialLifecycleOnFinalize(s, RID, true);
+    TEST_ASSERT_TRUE(finOk.emitFinalized);
+    TEST_ASSERT_FALSE(s.pendingPresent);
+    TEST_ASSERT_FALSE(s.fallbackAllowed);
 }
 
 void test_abort_restores_active() {
@@ -187,6 +210,7 @@ int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_prepare_commit_finalize_happy_path);
     RUN_TEST(test_timeout_pre_finalize_reverts_to_active);
+    RUN_TEST(test_late_finalize_after_timeout_fallback);
     RUN_TEST(test_abort_restores_active);
     RUN_TEST(test_power_loss_before_pending_persist_stays_active);
     RUN_TEST(test_duplicates_do_not_corrupt);

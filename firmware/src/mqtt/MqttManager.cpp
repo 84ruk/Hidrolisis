@@ -53,6 +53,14 @@ void MqttManager::mqttCallback(char* topic, byte* payload, unsigned int length) 
         }
     } else if (topicStr == topicConfig(id)) {
         _instance->handleConfig(doc);
+    } else if (topicStr == topicCredentialsPrepare(id)) {
+        _instance->handleLifecyclePrepare(doc);
+    } else if (topicStr == topicCredentialsCommit(id)) {
+        _instance->handleLifecycleCommit(doc);
+    } else if (topicStr == topicCredentialsFinalize(id)) {
+        _instance->handleLifecycleFinalize(doc);
+    } else if (topicStr == topicCredentialsAbort(id)) {
+        _instance->handleLifecycleAbort(doc);
     } else if (topicStr == topicCredentials(id)) {
         _instance->handleCredentials(doc);
     } else if (topicStr == topicOtaTrigger(id)) {
@@ -205,11 +213,12 @@ void MqttManager::connectMqtt() {
         _client.subscribe(topicCommand(_mqttUser).c_str(),     1);
         _client.subscribe(topicConfig(_mqttUser).c_str(),      1);
         _client.subscribe(topicOtaTrigger(_mqttUser).c_str(),  1);
-        _client.subscribe(topicCredentials(_mqttUser).c_str(), 1);  // F4-B: rotación de credenciales
-        LOG_VERBOSE("[MQTT] Suscrito a: %s | %s | %s\n",
-                    topicConfig(_mqttUser).c_str(),
-                    topicCommand(_mqttUser).c_str(),
-                    topicCredentials(_mqttUser).c_str());
+        _client.subscribe(topicCredentials(_mqttUser).c_str(), 1);  // F4-B legacy
+        _client.subscribe(topicCredentialsPrepare(_mqttUser).c_str(),  1);
+        _client.subscribe(topicCredentialsCommit(_mqttUser).c_str(),   1);
+        _client.subscribe(topicCredentialsFinalize(_mqttUser).c_str(), 1);
+        _client.subscribe(topicCredentialsAbort(_mqttUser).c_str(),    1);
+        LOG_VERBOSE("[MQTT] Suscrito a command/config/ota/credentials(+lifecycle)\n");
     } else {
         LOG_INFO(" error (rc=%d)\n", _client.state());
     }
@@ -427,6 +436,74 @@ void MqttManager::publishCredentialsAck(const char* rotationId, const char* stat
     serializeJson(doc, buf, sizeof(buf));
     _client.publish(topicCredentialsAck(_mqttUser).c_str(), buf, false);
     LOG_INFO("[CRED] ACK: %s (rotationId: %.8s...)\n", status, rotationId);
+}
+
+void MqttManager::handleLifecyclePrepare(const JsonDocument& doc) {
+    const char* rotationId = doc["rotationId"] | "";
+    const char* password   = doc["password"]   | "";
+    if (strlen(rotationId) == 0 || strlen(password) == 0) {
+        LOG_INFO("[LIFE] prepare incompleto — ignorando\n");
+        return;
+    }
+    // Nunca loguear password
+    LOG_INFO("[LIFE] prepare rotation %.8s…\n", rotationId);
+    if (!_lifecyclePrepareHandler) {
+        LOG_INFO("[LIFE] sin prepare handler\n");
+        return;
+    }
+    _lifecyclePrepareHandler(rotationId, password);
+}
+
+void MqttManager::handleLifecycleCommit(const JsonDocument& doc) {
+    const char* rotationId = doc["rotationId"] | "";
+    if (strlen(rotationId) == 0) return;
+    LOG_INFO("[LIFE] commit rotation %.8s…\n", rotationId);
+    if (_lifecycleCommitHandler) _lifecycleCommitHandler(rotationId);
+}
+
+void MqttManager::handleLifecycleFinalize(const JsonDocument& doc) {
+    const char* rotationId = doc["rotationId"] | "";
+    if (strlen(rotationId) == 0) return;
+    LOG_INFO("[LIFE] finalize rotation %.8s…\n", rotationId);
+    if (_lifecycleFinalizeHandler) _lifecycleFinalizeHandler(rotationId);
+}
+
+void MqttManager::handleLifecycleAbort(const JsonDocument& doc) {
+    const char* rotationId = doc["rotationId"] | "";
+    if (strlen(rotationId) == 0) return;
+    LOG_INFO("[LIFE] abort rotation %.8s…\n", rotationId);
+    if (_lifecycleAbortHandler) _lifecycleAbortHandler(rotationId);
+}
+
+void MqttManager::publishCredentialsSaved(const char* rotationId, const char* status) {
+    if (!_client.connected()) return;
+    JsonDocument doc;
+    doc["rotationId"] = rotationId;
+    doc["status"]     = status;
+    char buf[192];
+    serializeJson(doc, buf, sizeof(buf));
+    _client.publish(topicCredentialsSaved(_mqttUser).c_str(), buf, false);
+    LOG_INFO("[LIFE] saved status=%s rotation %.8s…\n", status, rotationId);
+}
+
+void MqttManager::publishCredentialsConnected(const char* rotationId) {
+    if (!_client.connected()) return;
+    JsonDocument doc;
+    doc["rotationId"] = rotationId;
+    char buf[128];
+    serializeJson(doc, buf, sizeof(buf));
+    _client.publish(topicCredentialsConnected(_mqttUser).c_str(), buf, false);
+    LOG_INFO("[LIFE] connected rotation %.8s…\n", rotationId);
+}
+
+void MqttManager::publishCredentialsFinalized(const char* rotationId) {
+    if (!_client.connected()) return;
+    JsonDocument doc;
+    doc["rotationId"] = rotationId;
+    char buf[128];
+    serializeJson(doc, buf, sizeof(buf));
+    _client.publish(topicCredentialsFinalized(_mqttUser).c_str(), buf, false);
+    LOG_INFO("[LIFE] finalized rotation %.8s…\n", rotationId);
 }
 
 // ─── handleOta ────────────────────────────────────────────────────────────────

@@ -16,7 +16,9 @@
  */
 
 #include <unity.h>
+#include <Preferences.h>
 #include "../../src/config/MqttCredentials.h"
+#include "../../src/config/MqttCredentials.cpp"
 
 // ─── Setup / Teardown ─────────────────────────────────────────────────────────
 
@@ -240,6 +242,95 @@ void test_fields_stored_correctly_after_rotation() {
     TEST_ASSERT_EQUAL_UINT32(2,            loaded.version);
 }
 
+// ─── NVS-A pending (F4 C5) ────────────────────────────────────────────────────
+
+static const char* PEND_RID  = "0123456789abcdef0123456789abcdef";
+static const char* PEND_RID2 = "fedcba9876543210fedcba9876543210";
+
+void test_save_pending_durable_keeps_active_intact() {
+    auto active = makeCreds("broker.local", 1883, "reactor-001", "old-secret");
+    TEST_ASSERT_TRUE(MqttCredStore::save(active, 1));
+
+    TEST_ASSERT_EQUAL((int)SavePendingResult::Saved,
+                      (int)MqttCredStore::savePending(PEND_RID, "new-secret"));
+    TEST_ASSERT_TRUE(MqttCredStore::hasValidPending());
+
+    auto still = MqttCredStore::load();
+    TEST_ASSERT_EQUAL_STRING("old-secret", still.password);
+    TEST_ASSERT_EQUAL_UINT32(1, still.version);
+
+    char rid[33] = {};
+    char pass[129] = {};
+    TEST_ASSERT_TRUE(MqttCredStore::loadPending(rid, sizeof(rid), pass, sizeof(pass)));
+    TEST_ASSERT_EQUAL_STRING(PEND_RID, rid);
+    TEST_ASSERT_EQUAL_STRING("new-secret", pass);
+}
+
+void test_save_pending_idempotent_same_rotation() {
+    auto active = makeCreds("broker.local", 1883, "reactor-001", "old-secret");
+    MqttCredStore::save(active, 1);
+    TEST_ASSERT_EQUAL((int)SavePendingResult::Saved,
+                      (int)MqttCredStore::savePending(PEND_RID, "new-secret"));
+    TEST_ASSERT_EQUAL((int)SavePendingResult::Idempotent,
+                      (int)MqttCredStore::savePending(PEND_RID, "ignored-rewrite"));
+
+    char rid[33] = {};
+    char pass[129] = {};
+    MqttCredStore::loadPending(rid, sizeof(rid), pass, sizeof(pass));
+    TEST_ASSERT_EQUAL_STRING("new-secret", pass);
+}
+
+void test_save_pending_conflict_different_rotation() {
+    auto active = makeCreds("broker.local", 1883, "reactor-001", "old-secret");
+    MqttCredStore::save(active, 1);
+    MqttCredStore::savePending(PEND_RID, "new-secret");
+    TEST_ASSERT_EQUAL((int)SavePendingResult::Conflict,
+                      (int)MqttCredStore::savePending(PEND_RID2, "other"));
+    TEST_ASSERT_TRUE(MqttCredStore::pendingMatches(PEND_RID));
+}
+
+void test_promote_pending_updates_active_and_clears_pend() {
+    auto active = makeCreds("broker.local", 1883, "reactor-001", "old-secret");
+    MqttCredStore::save(active, 5);
+    MqttCredStore::savePending(PEND_RID, "promoted-secret");
+
+    TEST_ASSERT_TRUE(MqttCredStore::promotePending(PEND_RID));
+    TEST_ASSERT_FALSE(MqttCredStore::hasValidPending());
+
+    auto loaded = MqttCredStore::load();
+    TEST_ASSERT_EQUAL_STRING("promoted-secret", loaded.password);
+    TEST_ASSERT_EQUAL_STRING("reactor-001", loaded.username);
+    TEST_ASSERT_EQUAL_UINT32(6, loaded.version);
+}
+
+void test_promote_pending_mismatch_fails() {
+    auto active = makeCreds("broker.local", 1883, "reactor-001", "old-secret");
+    MqttCredStore::save(active, 1);
+    MqttCredStore::savePending(PEND_RID, "new-secret");
+    TEST_ASSERT_FALSE(MqttCredStore::promotePending(PEND_RID2));
+    TEST_ASSERT_TRUE(MqttCredStore::hasValidPending());
+    TEST_ASSERT_EQUAL_STRING("old-secret", MqttCredStore::load().password);
+}
+
+void test_clear_pending_requires_matching_rotation() {
+    auto active = makeCreds("broker.local", 1883, "reactor-001", "old-secret");
+    MqttCredStore::save(active, 1);
+    MqttCredStore::savePending(PEND_RID, "new-secret");
+    TEST_ASSERT_FALSE(MqttCredStore::clearPending(PEND_RID2));
+    TEST_ASSERT_TRUE(MqttCredStore::hasValidPending());
+    TEST_ASSERT_TRUE(MqttCredStore::clearPending(PEND_RID));
+    TEST_ASSERT_FALSE(MqttCredStore::hasValidPending());
+}
+
+void test_clear_wipes_pending_namespace() {
+    auto active = makeCreds("broker.local", 1883, "reactor-001", "old-secret");
+    MqttCredStore::save(active, 1);
+    MqttCredStore::savePending(PEND_RID, "new-secret");
+    MqttCredStore::clear();
+    TEST_ASSERT_FALSE(MqttCredStore::hasValidPending());
+    TEST_ASSERT_FALSE(MqttCredStore::isProvisioned());
+}
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 _SerialStub Serial;
@@ -258,6 +349,14 @@ int main() {
     RUN_TEST(test_clear_removes_all_credentials);
     RUN_TEST(test_version_increments_correctly);
     RUN_TEST(test_fields_stored_correctly_after_rotation);
+
+    RUN_TEST(test_save_pending_durable_keeps_active_intact);
+    RUN_TEST(test_save_pending_idempotent_same_rotation);
+    RUN_TEST(test_save_pending_conflict_different_rotation);
+    RUN_TEST(test_promote_pending_updates_active_and_clears_pend);
+    RUN_TEST(test_promote_pending_mismatch_fails);
+    RUN_TEST(test_clear_pending_requires_matching_rotation);
+    RUN_TEST(test_clear_wipes_pending_namespace);
 
     return UNITY_END();
 }

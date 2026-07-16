@@ -14,6 +14,7 @@
 #include "config/ConfigValidator.h"
 #include "config/MqttCredentials.h"
 #include "config/WifiCredentials.h"
+#include "mqtt/CredentialLifecyclePolicy.h"
 #include "provision/Provisioning.h"
 #include "ota/OtaManager.h"
 
@@ -109,6 +110,81 @@ static void handleConfigPush(const RuntimeConfig& candidate, int configVersion) 
  */
 static bool _credentialsPendingReconnect = false;
 static MqttCredentials _pendingNewCreds{};
+
+// ── F4 credential lifecycle (NVS-A) ───────────────────────────────────────────
+static CredentialLifecycleState _lifeState{};
+static bool _lifeReconnectPending = false;
+static bool _lifePublishConnectedPending = false;
+static char _lifeConnectedRid[33] = {};
+static MqttCredentials _lifeReconnectCreds{};
+
+static void handleLifecyclePrepare(const char* rotationId, const char* password) {
+    const SavePendingResult sp = MqttCredStore::savePending(rotationId, password);
+    if (sp == SavePendingResult::Conflict ||
+        sp == SavePendingResult::InvalidArgs ||
+        sp == SavePendingResult::PersistFailed) {
+        mqtt.publishCredentialsSaved(rotationId, "error");
+        return;
+    }
+    // Saved o Idempotent — activo intacto; responder saved
+    credentialLifecycleOnPrepare(_lifeState, rotationId, true);
+    mqtt.publishCredentialsSaved(rotationId, "saved");
+}
+
+static void handleLifecycleCommit(const char* rotationId) {
+    const auto pol = credentialLifecycleOnCommit(_lifeState, rotationId, millis());
+    if (!pol.accepted) {
+        LOG_INFO("[LIFE] commit ignorado\n");
+        return;
+    }
+
+    char rid[33] = {};
+    char pass[129] = {};
+    if (!MqttCredStore::loadPending(rid, sizeof(rid), pass, sizeof(pass))) {
+        LOG_INFO("[LIFE] commit: pending no disponible\n");
+        return;
+    }
+
+    const MqttCredentials active = MqttCredStore::load();
+    if (!active.provisioned) {
+        LOG_INFO("[LIFE] commit: sin credenciales activas\n");
+        return;
+    }
+
+    _lifeReconnectCreds = active;
+    strncpy(_lifeReconnectCreds.password, pass, sizeof(_lifeReconnectCreds.password) - 1);
+    _lifeReconnectCreds.password[sizeof(_lifeReconnectCreds.password) - 1] = '\0';
+    strncpy(_lifeConnectedRid, rotationId, sizeof(_lifeConnectedRid) - 1);
+    _lifeConnectedRid[sizeof(_lifeConnectedRid) - 1] = '\0';
+    _lifeReconnectPending = true;
+    _lifePublishConnectedPending = true;
+}
+
+static void handleLifecycleFinalize(const char* rotationId) {
+    // Orden obligatorio: promote durable ANTES de finalized
+    const bool promoted = MqttCredStore::promotePending(rotationId);
+    const auto pol = credentialLifecycleOnFinalize(_lifeState, rotationId, promoted);
+    if (!pol.emitFinalized) {
+        LOG_INFO("[LIFE] finalize sin emit (promote=%d)\n", promoted ? 1 : 0);
+        return;
+    }
+    mqtt.publishCredentialsFinalized(rotationId);
+    // Alinear in-memory reconnect a activo promovido
+    _lifeReconnectCreds = MqttCredStore::load();
+}
+
+static void handleLifecycleAbort(const char* rotationId) {
+    if (!MqttCredStore::clearPending(rotationId)) {
+        LOG_INFO("[LIFE] abort rechazado (mismatch)\n");
+        return;
+    }
+    credentialLifecycleOnAbort(_lifeState, rotationId);
+    _lifePublishConnectedPending = false;
+    _lifeReconnectCreds = MqttCredStore::load();
+    if (_lifeReconnectCreds.provisioned) {
+        _lifeReconnectPending = true;
+    }
+}
 
 static void handleCredentialsRotation(const char* rotationId,
                                        const char* newUsername,
@@ -366,8 +442,20 @@ void setup() {
     // ── 4. MQTT ───────────────────────────────────────────────────────────────
     mqtt.setCommandHandler(handleCommand);
     mqtt.setConfigHandler(handleConfigPush);
-    mqtt.setCredentialsHandler(handleCredentialsRotation);  // F4-B
-
+    mqtt.setCredentialsHandler(handleCredentialsRotation);  // F4-B legacy
+    mqtt.setLifecyclePrepareHandler(handleLifecyclePrepare);
+    mqtt.setLifecycleCommitHandler(handleLifecycleCommit);
+    mqtt.setLifecycleFinalizeHandler(handleLifecycleFinalize);
+    mqtt.setLifecycleAbortHandler(handleLifecycleAbort);
+    credentialLifecycleReset(_lifeState);
+    {
+        char rid[33] = {};
+        char pass[129] = {};
+        if (MqttCredStore::loadPending(rid, sizeof(rid), pass, sizeof(pass))) {
+            credentialLifecycleOnPrepare(_lifeState, rid, true);
+            LOG_INFO("[LIFE] pending recuperado de NVS rotation %.8s…\n", rid);
+        }
+    }
     // OTA (F6-A): registrar handler. Cuando el backend envíe un trigger en
     // reactor/{id}/ota/trigger, MqttManager llamará ota.handleTrigger(doc).
     // El proceso es bloqueante: download + SHA256 + write + reboot.
@@ -401,6 +489,33 @@ void loop() {
         LOG_INFO("[CRED] Reconectando con nuevas credenciales...\n");
         mqtt.updateCredentials(_pendingNewCreds.host, _pendingNewCreds.port,
                                _pendingNewCreds.username, _pendingNewCreds.password);
+    }
+
+    // ── F4 lifecycle: timeout / reconnect / connected ─────────────────────────
+    {
+        const unsigned long nowLife = millis();
+        const auto to = credentialLifecycleOnTimeout(_lifeState, nowLife);
+        if (to.changed) {
+            // Volver a activo viejo; pending NVS se conserva para finalize tardío
+            LOG_INFO("[LIFE] timeout — fallback a credenciales activas\n");
+            _lifeReconnectCreds = MqttCredStore::load();
+            _lifePublishConnectedPending = false;
+            if (_lifeReconnectCreds.provisioned) {
+                _lifeReconnectPending = true;
+            }
+        }
+    }
+
+    if (_lifeReconnectPending) {
+        _lifeReconnectPending = false;
+        LOG_INFO("[LIFE] Reconectando MQTT (lifecycle)\n");
+        mqtt.updateCredentials(_lifeReconnectCreds.host, _lifeReconnectCreds.port,
+                               _lifeReconnectCreds.username, _lifeReconnectCreds.password);
+    }
+
+    if (_lifePublishConnectedPending && mqtt.connected() && _lifeConnectedRid[0] != '\0') {
+        _lifePublishConnectedPending = false;
+        mqtt.publishCredentialsConnected(_lifeConnectedRid);
     }
 
     unsigned long now = millis();

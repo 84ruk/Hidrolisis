@@ -25,6 +25,12 @@ using CredentialsHandler  = std::function<void(const char* rotationId,
                                                 const char* newHost,
                                                 uint16_t    newPort)>;
 
+/** F4 lifecycle: prepare {rotationId, password} — no loguear password. */
+using LifecyclePrepareHandler  = std::function<void(const char* rotationId, const char* password)>;
+using LifecycleCommitHandler   = std::function<void(const char* rotationId)>;
+using LifecycleFinalizeHandler = std::function<void(const char* rotationId)>;
+using LifecycleAbortHandler    = std::function<void(const char* rotationId)>;
+
 /**
  * Invocado cuando el backend envía un trigger OTA (F6-A).
  * El handler recibe el payload completo para validar versión, URL y SHA256.
@@ -71,6 +77,10 @@ public:
     void setCommandHandler(CommandHandler handler)           { _commandHandler      = handler; }
     void setConfigHandler(ConfigHandler handler)             { _configHandler       = handler; }
     void setCredentialsHandler(CredentialsHandler handler)   { _credentialsHandler  = handler; }
+    void setLifecyclePrepareHandler(LifecyclePrepareHandler h)   { _lifecyclePrepareHandler  = h; }
+    void setLifecycleCommitHandler(LifecycleCommitHandler h)     { _lifecycleCommitHandler   = h; }
+    void setLifecycleFinalizeHandler(LifecycleFinalizeHandler h) { _lifecycleFinalizeHandler = h; }
+    void setLifecycleAbortHandler(LifecycleAbortHandler h)       { _lifecycleAbortHandler    = h; }
     void setOtaHandler(OtaHandler handler)                   { _otaHandler          = handler; }
 
     // ── Proceso ───────────────────────────────────────────────────────────────
@@ -104,6 +114,11 @@ public:
      */
     void publishCredentialsAck(const char* rotationId, const char* status);
 
+    /** F4: device → backend credentials/saved|connected|finalized (QoS 1, retain=false). */
+    void publishCredentialsSaved(const char* rotationId, const char* status);
+    void publishCredentialsConnected(const char* rotationId);
+    void publishCredentialsFinalized(const char* rotationId);
+
     /**
      * Publica el estado de un proceso OTA en reactor/{deviceId}/ota/status (QoS 1).
      * Llamado por OtaManager durante el proceso de actualización.
@@ -121,6 +136,10 @@ private:
     CommandHandler      _commandHandler;
     ConfigHandler       _configHandler;
     CredentialsHandler  _credentialsHandler;
+    LifecyclePrepareHandler  _lifecyclePrepareHandler;
+    LifecycleCommitHandler   _lifecycleCommitHandler;
+    LifecycleFinalizeHandler _lifecycleFinalizeHandler;
+    LifecycleAbortHandler    _lifecycleAbortHandler;
     OtaHandler          _otaHandler;
 
     const char* _ssid         = nullptr;
@@ -149,5 +168,9 @@ private:
     void handleCommand(const char* cmd, const JsonDocument& doc);
     void handleConfig(const JsonDocument& doc);
     void handleCredentials(const JsonDocument& doc);
+    void handleLifecyclePrepare(const JsonDocument& doc);
+    void handleLifecycleCommit(const JsonDocument& doc);
+    void handleLifecycleFinalize(const JsonDocument& doc);
+    void handleLifecycleAbort(const JsonDocument& doc);
     void handleOta(const JsonDocument& doc);
 };

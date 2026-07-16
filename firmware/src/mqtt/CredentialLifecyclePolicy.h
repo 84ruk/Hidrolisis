@@ -174,8 +174,8 @@ inline CredentialLifecycleApplyResult credentialLifecycleOnCommit(
 }
 
 /**
- * Timeout local sin finalize → vuelve a Active (old), conserva fallback desactivado
- * solo en el sentido de dejar de usar pending.
+ * Timeout local sin finalize → deja de usar pending (vuelve a activo viejo)
+ * pero CONSERVA pending en estado para un finalize tardío válido.
  */
 inline CredentialLifecycleApplyResult credentialLifecycleOnTimeout(
     CredentialLifecycleState& s,
@@ -190,7 +190,9 @@ inline CredentialLifecycleApplyResult credentialLifecycleOnTimeout(
     }
 
     s.phase = CredentialLifecyclePhase::Active;
-    credentialLifecycleClearPending(s);
+    s.pendingEnabled = false;
+    // Conserva pendingPresent + rotationId para late finalize
+    s.finalizeDeadlineMs = 0;
     s.fallbackAllowed = true;
     r.accepted = true;
     r.changed = true;
@@ -199,7 +201,8 @@ inline CredentialLifecycleApplyResult credentialLifecycleOnTimeout(
 
 /**
  * finalize: promote durable primero (persistOk). Solo entonces emite finalized.
- * persistOk=false → no emite, no corrompe (sigue AwaitingFinalize).
+ * PersistOk=false → no emite.
+ * Tras timeout (Active + pendingPresent) un finalize tardío sigue siendo válido.
  */
 inline CredentialLifecycleApplyResult credentialLifecycleOnFinalize(
     CredentialLifecycleState& s,
@@ -207,34 +210,27 @@ inline CredentialLifecycleApplyResult credentialLifecycleOnFinalize(
     bool promotePersistOk
 ) {
     CredentialLifecycleApplyResult r{};
-    if (!credentialLifecycleSameRotation(s, rotationId)) {
+    if (!credentialLifecycleSameRotation(s, rotationId) || !s.pendingPresent) {
         return r;
     }
 
-    // Ya completado: duplicado post-promote
-    if (s.phase == CredentialLifecyclePhase::Active &&
-        !s.pendingPresent &&
-        s.rotationId[0] == '\0') {
-        return r;
-    }
-
-    if (s.phase != CredentialLifecyclePhase::AwaitingFinalize || !s.pendingPresent) {
-        // finalize temprano (aún Pending) o estado inválido → ignorar
+    const bool awaiting = s.phase == CredentialLifecyclePhase::AwaitingFinalize;
+    const bool lateAfterFallback =
+        s.phase == CredentialLifecyclePhase::Active && s.pendingPresent && !s.pendingEnabled;
+    if (!awaiting && !lateAfterFallback) {
         return r;
     }
 
     r.accepted = true;
     if (!promotePersistOk) {
-        // Fallo de persistencia: no emitir finalized; pending sigue
         return r;
     }
 
     s.phase = CredentialLifecyclePhase::Active;
     s.pendingPresent = false;
     s.pendingEnabled = false;
-    s.fallbackAllowed = false;  // promote OK: ya no hay fallback a old
+    s.fallbackAllowed = false;
     s.finalizeDeadlineMs = 0;
-    // Conserva rotationId solo hasta clear tras emit; limpia identidad de pending
     s.rotationId[0] = '\0';
     r.changed = true;
     r.emitFinalized = true;
