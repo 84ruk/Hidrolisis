@@ -449,7 +449,7 @@ bool SoftApServer::waitForInput(ProvisionInput& out,
 
     LOG_INFO("[SOFTAP] Datos recibidos — SSID: %s URL: %s\n",
              out.wifiSsid, out.provisionUrl);
-    LOG_SENSITIVE("claimToken", out.claimToken);
+    LOG_INFO("[SOFTAP] Claim token recibido (redactado)\n");
     return true;
 }
 
@@ -494,6 +494,6 @@ bool SoftApServer::waitForToken(char* outToken, size_t tokenLen,
 
     LOG_INFO("[SOFTAP] Token recibido (re-provisioning) URL: %s\n",
              _receivedProvisionUrl);
-    LOG_SENSITIVE("claimToken", outToken);
+    LOG_INFO("[SOFTAP] Claim token recibido (redactado)\n");
     return true;
 }

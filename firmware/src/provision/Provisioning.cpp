@@ -241,7 +241,7 @@ ProvisioningResult Provisioning::runFullSetup(const char* provisionUrlHint) {
     }
 
     LOG_INFO("[PROVISION] URL: %s\n", resolvedUrl);
-    LOG_SENSITIVE("claimToken", input.claimToken);
+    LOG_INFO("[PROVISION] Claim token recibido (redactado)\n");
     return callProvisionEndpointWithBackoff(input.claimToken, resolvedUrl);
 }
 
@@ -278,7 +278,7 @@ ProvisioningResult Provisioning::runTokenOnly(const WifiConfig& existingWifi, co
     }
 
     LOG_INFO("[PROVISION] URL: %s\n", resolvedUrl);
-    LOG_SENSITIVE("claimToken", token);
+    LOG_INFO("[PROVISION] Claim token recibido (redactado)\n");
     return callProvisionEndpointWithBackoff(token, resolvedUrl);
 }
 
