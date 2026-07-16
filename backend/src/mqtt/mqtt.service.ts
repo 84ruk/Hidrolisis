@@ -13,8 +13,14 @@ import {
   HeartbeatPayload,
   ConfigAckPayload,
   CredentialsAckPayload,
+  CredentialsLifecycleInboundPayload,
   OtaStatusPayload,
 } from './mqtt.types';
+import {
+  credentialsInboundKind,
+  parseRotationId,
+  isValidSavedStatus,
+} from '../credential-lifecycle/credential-lifecycle.topics';
 
 export interface PublishOptions {
   retain?: boolean;
@@ -101,8 +107,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     // Gestión de dispositivos
     this.client.subscribe('reactor/+/heartbeat',         { qos: 0 });
     this.client.subscribe('reactor/+/config/ack',        { qos: 1 });
-    // Rotación de credenciales (F4-B)
-    this.client.subscribe('reactor/+/credentials/ack',   { qos: 1 });
+    // Rotación de credenciales (F4-B legacy + F4 lifecycle)
+    this.client.subscribe('reactor/+/credentials/ack',       { qos: 1 });
+    this.client.subscribe('reactor/+/credentials/saved',     { qos: 1 });
+    this.client.subscribe('reactor/+/credentials/connected', { qos: 1 });
+    this.client.subscribe('reactor/+/credentials/finalized', { qos: 1 });
     // Status OTA del device (F6-A/B)
     this.client.subscribe('reactor/+/ota/status',        { qos: 1 });
   }
@@ -183,6 +192,33 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       if (!(await this.isDeviceAllowed(deviceId))) return;
       if (!this.isValidCredentialsAckPayload(data)) return;
       this.events.emit(MQTT_EVENTS.CREDENTIALS_ACK, { deviceId, ...data } as CredentialsAckPayload);
+
+    } else if (credentialsInboundKind(topic)) {
+      if (!(await this.isDeviceAllowed(deviceId))) return;
+      const kind = credentialsInboundKind(topic)!;
+      const rotationId = parseRotationId(data);
+      if (!rotationId) {
+        this.logger.warn(`Lifecycle ${kind} missing/invalid rotationId on ${topic}`);
+        return;
+      }
+      // Identidad solo del topic — ignorar deviceId del JSON salvo mismatch check arriba.
+      const inbound: CredentialsLifecycleInboundPayload = {
+        deviceId,
+        rotationId,
+      };
+      if (kind === 'saved') {
+        const status = isValidSavedStatus(data);
+        if (!status) {
+          this.logger.warn(`Lifecycle saved invalid status on ${topic}`);
+          return;
+        }
+        inbound.status = status;
+        this.events.emit(MQTT_EVENTS.CREDENTIALS_SAVED, inbound);
+      } else if (kind === 'connected') {
+        this.events.emit(MQTT_EVENTS.CREDENTIALS_CONNECTED, inbound);
+      } else {
+        this.events.emit(MQTT_EVENTS.CREDENTIALS_FINALIZED, inbound);
+      }
 
     } else if (topic.endsWith('/ota/status')) {
       if (!(await this.isDeviceAllowed(deviceId))) return;

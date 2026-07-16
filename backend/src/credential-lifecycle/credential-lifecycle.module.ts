@@ -1,16 +1,17 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
+import { MqttModule } from '../mqtt/mqtt.module';
 import { CredentialLifecycleService } from './credential-lifecycle.service';
-import {
-  CREDENTIAL_LIFECYCLE_PUBLISHER,
-  NoopCredentialLifecyclePublisher,
-} from './credential-lifecycle.publisher';
+import { CREDENTIAL_LIFECYCLE_PUBLISHER } from './credential-lifecycle.publisher';
+import { MqttCredentialLifecyclePublisher } from './mqtt-credential-lifecycle.publisher';
 
 @Module({
+  imports: [forwardRef(() => MqttModule)],
   providers: [
     CredentialLifecycleService,
+    MqttCredentialLifecyclePublisher,
     {
       provide: CREDENTIAL_LIFECYCLE_PUBLISHER,
-      useClass: NoopCredentialLifecyclePublisher,
+      useExisting: MqttCredentialLifecyclePublisher,
     },
   ],
   exports: [CredentialLifecycleService, CREDENTIAL_LIFECYCLE_PUBLISHER],

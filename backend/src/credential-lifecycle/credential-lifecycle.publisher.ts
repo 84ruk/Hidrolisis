@@ -1,6 +1,7 @@
 /**
  * Puerto de publicación MQTT del lifecycle (F4).
- * La implementación real se cableará en un slice posterior; tests usan fake.
+ * Tests usan fake; producción usa adaptador MqttService.
+ * Un publisher no configurado DEBE fallar — nunca simular éxito.
  */
 
 export const CREDENTIAL_LIFECYCLE_PUBLISHER = Symbol('CREDENTIAL_LIFECYCLE_PUBLISHER');
@@ -12,10 +13,31 @@ export interface CredentialLifecyclePublisher {
   publishAbort(mqttDeviceId: string, rotationId: string, reason?: string): Promise<void>;
 }
 
-/** No-op por defecto hasta cablear MqttService. */
-export class NoopCredentialLifecyclePublisher implements CredentialLifecyclePublisher {
-  async publishPrepare(): Promise<void> {}
-  async publishCommit(): Promise<void> {}
-  async publishFinalize(): Promise<void> {}
-  async publishAbort(): Promise<void> {}
+/**
+ * Falla explícitamente si se intenta publicar sin adaptador MQTT cableado.
+ * Sustituye al antiguo Noop que simulaba éxito.
+ */
+export class UnconfiguredCredentialLifecyclePublisher implements CredentialLifecyclePublisher {
+  private fail(method: string): never {
+    throw new Error(
+      `CredentialLifecyclePublisher not configured — cannot ${method}. ` +
+        `Wire MqttCredentialLifecyclePublisher or inject a test fake.`,
+    );
+  }
+
+  async publishPrepare(): Promise<void> {
+    this.fail('publishPrepare');
+  }
+
+  async publishCommit(): Promise<void> {
+    this.fail('publishCommit');
+  }
+
+  async publishFinalize(): Promise<void> {
+    this.fail('publishFinalize');
+  }
+
+  async publishAbort(): Promise<void> {
+    this.fail('publishAbort');
+  }
 }

@@ -71,7 +71,7 @@ export interface ConfigAckPayload {
 // Eventos internos (EventEmitter2)
 // ──────────────────────────────────────────────────────────────────────────────
 
-/** Publicado por el ESP32 tras guardar nuevas credenciales recibidas vía MQTT (F4-B). */
+/** Publicado por el ESP32 tras guardar nuevas credenciales recibidas vía MQTT (F4-B legacy). */
 export interface CredentialsAckPayload {
   deviceId: string;
   rotationId: string;
@@ -79,6 +79,13 @@ export interface CredentialsAckPayload {
   status: 'saved' | 'error';
   firmwareVersion?: string;
   timestamp: string;
+}
+
+/** Inbound F4 lifecycle — deviceId siempre del topic, no del JSON. */
+export interface CredentialsLifecycleInboundPayload {
+  deviceId: string;
+  rotationId: string;
+  status?: 'saved' | 'error';
 }
 
 /** Publicado por el ESP32 durante el proceso OTA (F6-A). */
@@ -101,6 +108,10 @@ export const MQTT_EVENTS = {
   HEARTBEAT:       'mqtt.heartbeat',
   CONFIG_ACK:      'mqtt.config.ack',
   OTA_STATUS:      'mqtt.ota.status',
-  // Rotación de credenciales (F4-B)
+  // Rotación de credenciales (F4-B legacy)
   CREDENTIALS_ACK: 'mqtt.credentials.ack',
+  // Lifecycle F4
+  CREDENTIALS_SAVED:     'mqtt.credentials.saved',
+  CREDENTIALS_CONNECTED: 'mqtt.credentials.connected',
+  CREDENTIALS_FINALIZED: 'mqtt.credentials.finalized',
 } as const;
