@@ -111,6 +111,7 @@ describe('credential-lifecycle MQTT transport', () => {
     let mockPrisma: {
       device: { findUnique: jest.Mock };
       deviceCredentialRotation: { findFirst: jest.Mock; update: jest.Mock };
+      $transaction: jest.Mock;
     };
     let mockPublisher: {
       publishPrepare: jest.Mock;
@@ -128,6 +129,7 @@ describe('credential-lifecycle MQTT transport', () => {
             Promise.resolve({ status: data.status }),
           ),
         },
+        $transaction: jest.fn(),
       };
       mockPublisher = {
         publishPrepare: jest.fn(),
@@ -198,24 +200,34 @@ describe('credential-lifecycle MQTT transport', () => {
       expect(mockPrisma.deviceCredentialRotation.update).not.toHaveBeenCalled();
     });
 
-    it('finalized en pending_finalize no promueve (solo registra)', async () => {
+    it('finalized en pending_finalize promueve hash y completa', async () => {
+      const pendingHash = '$argon2id$pending';
       mockPrisma.deviceCredentialRotation.findFirst.mockResolvedValue({
         id: 'row-1',
         rotationId,
         deviceId: devicePk,
         status: CredentialRotationStatus.pending_finalize,
+        pendingSecretHash: pendingHash,
         pendingAuthAt: new Date(),
         connectedAt: new Date(),
         finalizedAt: null,
       });
+      mockPrisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
+        const tx = {
+          deviceCredentialRotation: {
+            findFirst: mockPrisma.deviceCredentialRotation.findFirst,
+            update: jest.fn().mockResolvedValue({}),
+          },
+          device: {
+            update: jest.fn().mockResolvedValue({}),
+          },
+        };
+        return fn(tx);
+      });
 
       const result = await service.handleFinalized(mqttDeviceId, rotationId);
       expect(result.changed).toBe(true);
-      expect(result.status).toBe('pending_finalize');
-      const data = mockPrisma.deviceCredentialRotation.update.mock.calls[0][0].data;
-      expect(data.finalizedAt).toBeInstanceOf(Date);
-      expect(data.status).toBeUndefined();
-      expect(data.pendingSecretHash).toBeUndefined();
+      expect(result.status).toBe('completed');
     });
   });
 });

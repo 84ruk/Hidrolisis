@@ -11,6 +11,18 @@ export default () => {
       'CLAIM_STRICT=true requires CLAIM_SECRET with at least 32 characters in any NODE_ENV',
     );
   }
+  // Prod: lifecycle enable exige HTTP auth MQTT configurado (EMQX → Nest).
+  if (
+    value.NODE_ENV === 'production' &&
+    value.CREDENTIAL_LIFECYCLE_ENABLED === true
+  ) {
+    const httpAuth = value.MQTT_HTTP_AUTH_SECRET as string | undefined;
+    if (!httpAuth || httpAuth.length < 32) {
+      throw new Error(
+        'CREDENTIAL_LIFECYCLE_ENABLED=true in production requires MQTT_HTTP_AUTH_SECRET (≥32 chars)',
+      );
+    }
+  }
   return {
     PORT: value.PORT,
     NODE_ENV: value.NODE_ENV,

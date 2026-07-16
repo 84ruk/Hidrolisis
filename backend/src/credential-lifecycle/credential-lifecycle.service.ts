@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
@@ -16,12 +17,16 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   MQTT_EVENTS,
   type CredentialsLifecycleInboundPayload,
+  type HeartbeatPayload,
 } from '../mqtt/mqtt.types';
 import {
   applyTransition,
   canAcceptConnected,
+  canAcceptProofHeartbeat,
   canStartNewRotation,
   isNonTerminalStatus,
+  isPendingAuthEligible,
+  isProofTripleValid,
   isTerminalStatus,
   NON_TERMINAL_STATUSES,
   type CredentialLifecycleStatus,
@@ -35,6 +40,8 @@ export type LifecycleDispatchResult = {
   changed: boolean;
   status: CredentialLifecycleStatus | null;
 };
+
+export type MqttSecretAuthVia = 'current' | 'pending' | 'deny';
 
 export type LifecycleRotationView = {
   id: string;
@@ -198,6 +205,164 @@ export class CredentialLifecycleService {
     });
   }
 
+  /** Status público — sin secret/hash. */
+  async getStatus(mqttDeviceId: string, rotationId?: string) {
+    const device = await this.prisma.device.findUnique({
+      where: { deviceId: mqttDeviceId },
+      select: { id: true },
+    });
+    if (!device) {
+      throw new NotFoundException(`Device ${mqttDeviceId} no encontrado`);
+    }
+
+    const row = rotationId
+      ? await this.prisma.deviceCredentialRotation.findFirst({
+          where: { rotationId, deviceId: device.id },
+        })
+      : await this.findActiveRotation(device.id);
+
+    if (!row) {
+      throw new NotFoundException(
+        rotationId
+          ? `Rotation ${rotationId} no encontrada`
+          : `No hay rotación activa para ${mqttDeviceId}`,
+      );
+    }
+    return this.toPublicStatus(row);
+  }
+
+  /**
+   * Abort operator-initiated. Solo antes de pending_finalize.
+   * En pending_finalize no se retira B — rechazar (reintentar finalize / fail_needs_operator).
+   */
+  async abort(
+    mqttDeviceId: string,
+    rotationId?: string,
+    reason = 'operator_abort',
+  ): Promise<{ rotationId: string; status: CredentialLifecycleStatus }> {
+    const device = await this.prisma.device.findUnique({
+      where: { deviceId: mqttDeviceId },
+      select: { id: true, deviceId: true },
+    });
+    if (!device) {
+      throw new NotFoundException(`Device ${mqttDeviceId} no encontrado`);
+    }
+
+    const row = rotationId
+      ? await this.prisma.deviceCredentialRotation.findFirst({
+          where: { rotationId, deviceId: device.id },
+        })
+      : await this.findActiveRotation(device.id);
+
+    if (!row) {
+      throw new NotFoundException(
+        rotationId
+          ? `Rotation ${rotationId} no encontrada`
+          : `No hay rotación activa para ${mqttDeviceId}`,
+      );
+    }
+
+    const current = row.status as CredentialLifecycleStatus;
+    if (current === 'pending_finalize') {
+      throw new ConflictException({
+        code: 'ABORT_NOT_ALLOWED_IN_FINALIZE',
+        message:
+          'Abort not allowed in pending_finalize — retry finalize or mark failed_needs_operator',
+      });
+    }
+    if (isTerminalStatus(current)) {
+      throw new ConflictException({
+        code: 'ROTATION_TERMINAL',
+        message: `Rotation already terminal (${current})`,
+      });
+    }
+
+    const transition = applyTransition(current, 'abort');
+    if (!transition.ok || !transition.changed) {
+      throw new BadRequestException({
+        code: 'ABORT_INVALID',
+        message: `Cannot abort from status ${current}`,
+      });
+    }
+
+    await this.prisma.deviceCredentialRotation.update({
+      where: { id: row.id },
+      data: {
+        status: transition.next as CredentialRotationStatus,
+        abortedAt: new Date(),
+        pendingSecretHash: null,
+        reason,
+      },
+    });
+
+    try {
+      await this.publisher.publishAbort(device.deviceId, row.rotationId, reason);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Abort publish failed for ${row.rotationId.slice(0, 8)}…: ${msg}`);
+    }
+
+    this.logger.log(
+      `Lifecycle aborted — rotation ${row.rotationId.slice(0, 8)}… device ${mqttDeviceId}`,
+    );
+    return { rotationId: row.rotationId, status: transition.next };
+  }
+
+  /**
+   * Auth MQTT: current siempre (device autorizado); pending solo en estados elegibles.
+   * Al verificar pending registra pendingAuthAt (reloj Nest), sin clocks del device.
+   */
+  async verifyMqttDeviceSecret(input: {
+    devicePk: string;
+    mqttDeviceId: string;
+    currentSecretHash: string | null;
+    secret: string;
+    receivedAt?: Date;
+  }): Promise<MqttSecretAuthVia> {
+    const { devicePk, mqttDeviceId, currentSecretHash, secret } = input;
+    const receivedAt = input.receivedAt ?? new Date();
+
+    if (currentSecretHash) {
+      try {
+        if (await argon2.verify(currentSecretHash, secret)) {
+          return 'current';
+        }
+      } catch {
+        // hash corrupto → denegar current, probar pending
+      }
+    }
+
+    const active = await this.findActiveRotation(devicePk);
+    if (!active?.pendingSecretHash) {
+      return 'deny';
+    }
+    const status = active.status as CredentialLifecycleStatus;
+    if (!isPendingAuthEligible(status)) {
+      return 'deny';
+    }
+
+    let pendingOk = false;
+    try {
+      pendingOk = await argon2.verify(active.pendingSecretHash, secret);
+    } catch {
+      return 'deny';
+    }
+    if (!pendingOk) {
+      return 'deny';
+    }
+
+    if (!active.pendingAuthAt) {
+      await this.prisma.deviceCredentialRotation.update({
+        where: { id: active.id },
+        data: { pendingAuthAt: receivedAt },
+      });
+      this.logger.log(
+        `Lifecycle pendingAuthAt recorded — rotation ${active.rotationId.slice(0, 8)}… device ${mqttDeviceId}`,
+      );
+    }
+    return 'pending';
+  }
+
   @OnEvent(MQTT_EVENTS.CREDENTIALS_SAVED)
   async onCredentialsSaved(payload: CredentialsLifecycleInboundPayload): Promise<void> {
     const status = payload.status === 'error' ? 'error' : 'saved';
@@ -212,6 +377,11 @@ export class CredentialLifecycleService {
   @OnEvent(MQTT_EVENTS.CREDENTIALS_FINALIZED)
   async onCredentialsFinalized(payload: CredentialsLifecycleInboundPayload): Promise<void> {
     await this.handleFinalized(payload.deviceId, payload.rotationId);
+  }
+
+  @OnEvent(MQTT_EVENTS.HEARTBEAT)
+  async onHeartbeat(payload: HeartbeatPayload): Promise<void> {
+    await this.handleProofHeartbeat(payload.deviceId, new Date());
   }
 
   /**
@@ -369,38 +539,173 @@ export class CredentialLifecycleService {
   }
 
   /**
-   * Acepta finalized solo en pending_finalize.
-   * C3B: solo registra finalizedAt — no promociona hash ni completa (C3C).
+   * Heartbeat Nest posterior a connectedAt completa el proof triple:
+   * pending_proof → pending_finalize → publish finalize.
+   * Heartbeat viejo / fuera de orden no avanza.
    */
-  async handleFinalized(
+  async handleProofHeartbeat(
     mqttDeviceId: string,
-    rotationId: string,
+    receivedAt: Date = new Date(),
   ): Promise<LifecycleDispatchResult> {
-    const row = await this.findRotationForMqttDevice(mqttDeviceId, rotationId);
+    const device = await this.prisma.device.findUnique({
+      where: { deviceId: mqttDeviceId },
+      select: { id: true, deviceId: true },
+    });
+    if (!device) {
+      return { changed: false, status: null };
+    }
+
+    const row = await this.findActiveRotation(device.id);
     if (!row) {
       return { changed: false, status: null };
     }
+
     const current = row.status as CredentialLifecycleStatus;
 
-    if (current !== 'pending_finalize') {
-      this.logger.warn(
-        `Lifecycle finalized ignored — status ${current} for ${rotationId.slice(0, 8)}…`,
-      );
+    // Recovery ligero: ya en finalize sin publish → reintentar finalize
+    if (current === 'pending_finalize' && !row.finalizePublishedAt) {
+      try {
+        await this.publisher.publishFinalize(device.deviceId, row.rotationId);
+        await this.prisma.deviceCredentialRotation.update({
+          where: { id: row.id },
+          data: { finalizePublishedAt: new Date() },
+        });
+        return { changed: true, status: current };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.error(`Finalize re-publish failed: ${msg}`);
+        return { changed: false, status: current };
+      }
+    }
+
+    if (current !== 'pending_proof') {
       return { changed: false, status: current };
     }
 
-    if (row.finalizedAt) {
+    if (!canAcceptProofHeartbeat(row.connectedAt, receivedAt)) {
+      return { changed: false, status: current };
+    }
+
+    const clocks = {
+      pendingAuthAt: row.pendingAuthAt,
+      connectedAt: row.connectedAt,
+      proofHeartbeatAt: receivedAt,
+    };
+    if (!isProofTripleValid(clocks)) {
+      return { changed: false, status: current };
+    }
+
+    const transition = applyTransition(current, 'proof_triple_ok');
+    if (!transition.ok || !transition.changed) {
       return { changed: false, status: current };
     }
 
     await this.prisma.deviceCredentialRotation.update({
       where: { id: row.id },
-      data: { finalizedAt: new Date() },
+      data: {
+        status: transition.next as CredentialRotationStatus,
+        proofHeartbeatAt: receivedAt,
+        proofAt: receivedAt,
+      },
     });
+
+    try {
+      await this.publisher.publishFinalize(device.deviceId, row.rotationId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(
+        `Finalize publish failed for rotation ${row.rotationId.slice(0, 8)}…: ${msg}`,
+      );
+      return { changed: true, status: transition.next };
+    }
+
+    await this.prisma.deviceCredentialRotation.update({
+      where: { id: row.id },
+      data: { finalizePublishedAt: new Date() },
+    });
+
     this.logger.log(
-      `Lifecycle finalized recorded (no promote yet) — rotation ${rotationId.slice(0, 8)}…`,
+      `Lifecycle proof ok → finalize — rotation ${row.rotationId.slice(0, 8)}… device ${mqttDeviceId}`,
     );
-    return { changed: true, status: current };
+    return { changed: true, status: transition.next };
+  }
+
+  /**
+   * finalized en pending_finalize: promueve pending → Device.deviceSecret y completa.
+   * Idempotente; nunca retira A antes de este punto.
+   */
+  async handleFinalized(
+    mqttDeviceId: string,
+    rotationId: string,
+  ): Promise<LifecycleDispatchResult> {
+    const device = await this.prisma.device.findUnique({
+      where: { deviceId: mqttDeviceId },
+      select: { id: true },
+    });
+    if (!device) {
+      return { changed: false, status: null };
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.deviceCredentialRotation.findFirst({
+        where: { rotationId, deviceId: device.id },
+      });
+      if (!row) {
+        return { changed: false, status: null as CredentialLifecycleStatus | null };
+      }
+
+      const current = row.status as CredentialLifecycleStatus;
+      if (current === 'completed') {
+        return { changed: false, status: current };
+      }
+      if (current !== 'pending_finalize') {
+        return { changed: false, status: current };
+      }
+      if (!row.pendingSecretHash) {
+        this.logger.error(
+          `Lifecycle finalized missing pending hash — rotation ${rotationId.slice(0, 8)}…`,
+        );
+        return { changed: false, status: current };
+      }
+
+      const transition = applyTransition(current, 'finalized');
+      if (!transition.ok || !transition.changed) {
+        return { changed: false, status: current };
+      }
+
+      const now = new Date();
+      // Promueve B → A solo aquí; A anterior se reemplaza, no se borra antes.
+      await tx.device.update({
+        where: { id: device.id },
+        data: {
+          deviceSecret: row.pendingSecretHash,
+          deviceSecretUpdatedAt: now,
+        },
+      });
+
+      await tx.deviceCredentialRotation.update({
+        where: { id: row.id },
+        data: {
+          status: transition.next as CredentialRotationStatus,
+          pendingSecretHash: null,
+          finalizedAt: row.finalizedAt ?? now,
+          completedAt: now,
+        },
+      });
+
+      return { changed: true, status: transition.next };
+    });
+
+    if (result.changed) {
+      this.logger.log(
+        `Lifecycle completed (hash promoted) — rotation ${rotationId.slice(0, 8)}… device ${mqttDeviceId}`,
+      );
+    } else if (result.status && result.status !== 'pending_finalize' && result.status !== 'completed') {
+      this.logger.warn(
+        `Lifecycle finalized ignored — status ${result.status} for ${rotationId.slice(0, 8)}…`,
+      );
+    }
+    return result;
   }
 
   /** Vista pública sin hashes ni secretos. */

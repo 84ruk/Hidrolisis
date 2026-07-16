@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  GoneException,
   HttpCode,
   HttpStatus,
   Param,
@@ -167,30 +168,22 @@ export class DevicesController {
   }
 
   /**
-   * Genera y rota credenciales MQTT del dispositivo.
-   * Devuelve el secreto en claro una sola vez.
+   * Hard-rotate HTTP público deshabilitado (F4 C3C).
+   * rotateCredentials() del service permanece para ProvisionService / recovery offline.
    */
   @Post(':deviceId/credentials/rotate')
   @Roles(Role.ADMIN, Role.SUPERADMIN)
-  @HttpCode(HttpStatus.OK)
+  @HttpCode(HttpStatus.GONE)
   async rotateCredentials(
-    @Param('deviceId') deviceId: string,
-    @CurrentUser() actor: UserResponse,
-    @Req() req: Request,
-  ) {
-    await assertTenantAccessToDevice(this.prisma, actor, deviceId);
-    const result = await this.devices.rotateCredentials(deviceId);
-    const { ipAddress, userAgent } = getRequestMetadata(req);
-    await this.audit.log({
-      actor,
-      action: 'device.credentials.rotate',
-      entity: 'Device',
-      entityId: deviceId,
-      metadata: { rotatedAt: result.rotatedAt.toISOString() },
-      ipAddress,
-      userAgent,
+    @Param('deviceId') _deviceId: string,
+    @CurrentUser() _actor: UserResponse,
+    @Req() _req: Request,
+  ): Promise<never> {
+    throw new GoneException({
+      code: 'HARD_ROTATE_PUBLIC_DISABLED',
+      message:
+        'Public hard-rotate is disabled. Use credential lifecycle or provisioning claim flow.',
     });
-    return result;
   }
 
   /**

@@ -14,9 +14,9 @@
 
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
-import { NotFoundException } from '@nestjs/common';
 import { MqttAuthController } from '../../src/mqtt/mqtt-auth.controller';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { CredentialLifecycleService } from '../../src/credential-lifecycle/credential-lifecycle.service';
 import * as argon2 from 'argon2';
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
@@ -25,27 +25,38 @@ const mockPrisma = {
   device: {
     findUnique: jest.fn(),
   },
+  deviceCredentialRotation: {
+    findFirst: jest.fn(),
+    update: jest.fn(),
+  },
 };
 
 const configMap: Record<string, string | undefined> = {
   'mqtt.username':       'backend-server',
   'mqtt.password':       'backend-pass',
   'mqtt.httpAuthSecret': undefined, // deshabilitado para tests unitarios
+  'credentialLifecycle.enabled': 'true',
 };
 
 const mockConfig = {
   get: jest.fn((key: string) => configMap[key]),
 };
 
+const mockLifecycle = {
+  verifyMqttDeviceSecret: jest.fn(),
+};
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function makeDevice(overrides: {
+  id?: string;
   isAllowed?: boolean;
   deviceSecret?: string | null;
   tenantId?: string | null;
   tenantStatus?: string;
 }) {
   return {
+    id:           overrides.id           ?? 'cuid-1',
     isAllowed:    overrides.isAllowed    ?? true,
     deviceSecret: overrides.deviceSecret ?? null,
     tenantId:     overrides.tenantId     ?? null,
@@ -55,6 +66,20 @@ function makeDevice(overrides: {
   };
 }
 
+async function stubCurrentAuth() {
+  mockLifecycle.verifyMqttDeviceSecret.mockImplementation(
+    async (input: { currentSecretHash: string | null; secret: string }) => {
+      if (!input.currentSecretHash) return 'deny';
+      try {
+        const ok = await argon2.verify(input.currentSecretHash, input.secret);
+        return ok ? 'current' : 'deny';
+      } catch {
+        return 'deny';
+      }
+    },
+  );
+}
+
 // ── Suite ─────────────────────────────────────────────────────────────────────
 
 describe('MqttAuthController — tenant ACL (F5-C)', () => {
@@ -62,14 +87,14 @@ describe('MqttAuthController — tenant ACL (F5-C)', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    await stubCurrentAuth();
 
-    // Guard retorna 404 cuando no hay httpAuthSecret — interceptamos el módulo
-    // para evitar el guard en tests unitarios
     const moduleRef = await Test.createTestingModule({
       controllers: [MqttAuthController],
       providers: [
         { provide: PrismaService,  useValue: mockPrisma },
         { provide: ConfigService,  useValue: mockConfig },
+        { provide: CredentialLifecycleService, useValue: mockLifecycle },
       ],
     }).compile();
 

@@ -1,10 +1,10 @@
 import { Body, Controller, HttpCode, HttpStatus, Logger, Post, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SkipThrottle } from '@nestjs/throttler';
-import * as argon2 from 'argon2';
 import { PrismaService } from '../prisma/prisma.service';
 import { MqttHttpAuthGuard } from './guards/mqtt-http-auth.guard';
 import { MqttAclCallbackDto, MqttAuthCallbackDto } from './dto/mqtt-auth.dto';
+import { CredentialLifecycleService } from '../credential-lifecycle/credential-lifecycle.service';
 
 /** Resultado estándar esperado por EMQX y mosquitto-go-auth */
 type AuthResult = { result: 'allow' | 'deny' };
@@ -18,12 +18,10 @@ type AuthResult = { result: 'allow' | 'deny' };
  * Si MQTT_HTTP_AUTH_SECRET no está configurado, los endpoints devuelven 404
  * (modo desarrollo con Mosquitto local + password_file).
  *
- * En desarrollo (Mosquitto local): dejar MQTT_HTTP_AUTH_SECRET vacío — estos
- * endpoints no se usarán.
- *
- * En producción (EMQX): configurar MQTT_HTTP_AUTH_SECRET con un secreto de
- * mínimo 32 caracteres y apuntar EMQX a https://<backend>/mqtt/auth y
- * https://<backend>/mqtt/acl.
+ * Auth de device (F4):
+ *   - current deviceSecret siempre si device autorizado;
+ *   - pendingSecretHash solo en pending_broker_cutover | pending_proof | pending_finalize;
+ *   - pendingAuthAt = reloj Nest al verificar pending (no clocks del device).
  */
 @Controller('mqtt')
 @UseGuards(MqttHttpAuthGuard)
@@ -34,6 +32,7 @@ export class MqttAuthController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly lifecycle: CredentialLifecycleService,
   ) {}
 
   /**
@@ -91,6 +90,7 @@ export class MqttAuthController {
       const device = await this.prisma.device.findUnique({
         where: { deviceId },
         select: {
+          id:           true,
           isAllowed:    true,
           deviceSecret: true,
           tenantId:     true,
@@ -98,8 +98,8 @@ export class MqttAuthController {
         },
       });
 
-      if (!device || !device.isAllowed || !device.deviceSecret) {
-        this.logger.warn(`MQTT auth denied: device "${deviceId}" not found, not allowed, or no secret`);
+      if (!device || !device.isAllowed) {
+        this.logger.warn(`MQTT auth denied: device "${deviceId}" not found or not allowed`);
         return { result: 'deny' };
       }
 
@@ -114,11 +114,33 @@ export class MqttAuthController {
         }
       }
 
-      const valid = await argon2.verify(device.deviceSecret, secret);
-      if (!valid) {
-        this.logger.warn(`MQTT auth denied: device "${deviceId}" invalid secret`);
+      if (!device.deviceSecret) {
+        // Sin secret actual: aún puede autenticar con pending en gracia (lifecycle)
+        const viaPendingOnly = await this.lifecycle.verifyMqttDeviceSecret({
+          devicePk: device.id,
+          mqttDeviceId: deviceId,
+          currentSecretHash: null,
+          secret,
+        });
+        if (viaPendingOnly === 'pending') {
+          return { result: 'allow' };
+        }
+        this.logger.warn(`MQTT auth denied: device "${deviceId}" no secret`);
+        return { result: 'deny' };
       }
-      return { result: valid ? 'allow' : 'deny' };
+
+      const via = await this.lifecycle.verifyMqttDeviceSecret({
+        devicePk: device.id,
+        mqttDeviceId: deviceId,
+        currentSecretHash: device.deviceSecret,
+        secret,
+      });
+
+      if (via === 'deny') {
+        this.logger.warn(`MQTT auth denied: device "${deviceId}" invalid secret`);
+        return { result: 'deny' };
+      }
+      return { result: 'allow' };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.error(`MQTT auth error for device "${deviceId}": ${msg}`);
