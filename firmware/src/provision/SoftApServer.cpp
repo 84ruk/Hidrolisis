@@ -11,7 +11,7 @@
 static constexpr uint8_t  DNS_PORT        = 53;
 static constexpr uint8_t  TOKEN_LEGACY    = 8;
 static constexpr uint8_t  TOKEN_V0_SIGNED = 25;  // RAW8.HEX16
-static constexpr uint8_t  TOKEN_V1_LEN    = 35;  // v1.RAW8.SIG22
+static constexpr uint8_t  TOKEN_V1_LEN    = 34;  // "v1." + RAW8 + "." + SIG22
 static constexpr uint8_t  TOKEN_MAX       = 40;  // F3A SoftAP limit
 
 static const IPAddress    AP_IP(192, 168, 4, 1);
