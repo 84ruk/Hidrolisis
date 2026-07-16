@@ -29,3 +29,5 @@ Thumbs.db
 *.md
 
 CLAUDE.md
+# Credenciales MQTT locales generadas (nunca versionar)
+mosquitto/passwd
