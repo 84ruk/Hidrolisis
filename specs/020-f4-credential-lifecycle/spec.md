@@ -1,24 +1,40 @@
 # Spec 020-F4 — MQTT credential lifecycle (HTTP auth Nest)
 
-**Status:** SPEC_FROZEN — awaiting plan/tasks and human review before implement
+**Status:** IMPLEMENTATION_COMPLETE — VALIDATION_PENDING
+**Not DONE. Not deploy-ready.**
 **Branch:** `feature/020-f4-credential-lifecycle`
-**Base tip:** `feature/020-f3a-provisioning-claim-hardening` @ `5cad373`
+**Implementation tip (docs slice C8):** post-`b698181` (C7 retire F4-B)
+**Base tip histórico:** `feature/020-f3a-provisioning-claim-hardening` @ `5cad373`
 **Predecessor:** 020-F3A (DONE) — claim hardening; provisioning still uses hard
-`rotateCredentials` for first secret delivery over HTTPS
-**Preflight:** PREFLIGHT 020-F4 (read-only, 2026-07-16)
-**Spec freeze:** amended — server-side proof clocks, flag drain, E2E HTTP auth,
-hard-rotate en C3, finalize durable NVS
+`rotateCredentials` privado for first secret delivery over HTTPS
+**Docs:** `backend/docs/CREDENTIAL_LIFECYCLE_CONTRACT.txt`,
+`backend/docs/EMQX_HTTP_AUTH_RUNBOOK.txt` (documentación solamente; sin apply cloud)
+
+### Evidencia de implementación (honesta)
+
+| Capa | Resultado |
+|------|-----------|
+| Units lifecycle / mqtt auth grace / provision | PASS (local) |
+| E2E local mock MQTT + `/mqtt/auth` real (Postgres test) | PASS |
+| Native `test_credential_lifecycle` + `test_mqtt_cred_slots` | PASS |
+| Firmware `platformio run -e dev` | PASS |
+| Authenticator HTTP EMQX lab/local | **PENDIENTE** |
+| Smoke placa con MQTT TLS | **PENDIENTE** |
+
+Enable prod del flag: solo tras validación externa del runbook EMQX + smoke placa.
+Flag default permanece **false**.
 
 ---
 
 ## 1. Problem statement
 
-El código en `5cad373` ya contiene un esqueleto de handover (`rotateCredentialsWithHandover`)
-que publica el password en claro por MQTT, espera un ACK `saved`, invalida el
-slot NVS antiguo al guardar, y luego reemplaza la única password en EMQX
-built-in / Mosquitto passwd. Eso deja una ventana de brick (NVS=new, broker=old),
-no soporta gracia real, no persiste `rotationId`/estado, y mezcla autoridad
-entre EMQX built-in y el hash en BD.
+El código base previo a F4 contenía un esqueleto de handover
+(`rotateCredentialsWithHandover`, retirado en **C7**) que publicaba el password
+en claro por MQTT, esperaba un ACK `saved`, invalidaba el slot NVS antiguo al
+guardar, y luego reemplazaba la única password en EMQX built-in / Mosquitto
+passwd. Eso dejaba una ventana de brick (NVS=new, broker=old), no soportaba
+gracia real, no persistía `rotationId`/estado, y mezclaba autoridad entre
+EMQX built-in y el hash en BD.
 
 F4 redefine el lifecycle sobre **una sola autoridad de validación en
 producción**: EMQX HTTP authenticator → Nest `POST /mqtt/auth` → hashes en BD.
@@ -201,8 +217,11 @@ seguros.
 
 ### 6.7 Legacy F4-B
 
-Retiro de topics legacy **solo en C7** tras C5/C6 y firmware compatible.
-Hasta entonces coexistencia; hard-rotate HTTP público se restringe en **C3**.
+**Retirado en C7** (`b698181`): topics legacy `credentials` / `credentials/ack`,
+`rotateCredentialsWithHandover`, y `POST …/rotate-credentials`.
+
+Orden de despliegue obligatorio (incompatible): **firmware F4 compatible
+antes que backend C7**. Hard-rotate HTTP público permanece 410 (política C3C).
 
 ---
 
@@ -362,8 +381,16 @@ ignorado; US9 HB pre-connectedAt ignorado.
 
 ## 14. Criterio de hecho
 
-DONE tras e2e+native; HTTP auth documentado; flag default false; enable prod
-solo con precondiciones externas; sin secretos en logs/BD reversible.
+**IMPLEMENTATION_COMPLETE** tras C1–C7 + docs C8 con evidencia local (§status).
+
+**DONE / deploy-ready** solo cuando además:
+
+- authenticator HTTP EMQX lab validado (runbook, sin apply cloud desde el slice);
+- smoke de placa con MQTT TLS OK;
+- flag default false; enable prod solo con precondiciones externas;
+- sin secretos en logs/BD reversible.
+
+Hasta entonces: **VALIDATION_PENDING**. No marcar DONE.
 
 ---
 

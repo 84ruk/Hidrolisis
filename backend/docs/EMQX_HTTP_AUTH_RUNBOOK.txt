@@ -1,0 +1,162 @@
+EMQX HTTP Authenticator Runbook (F4)
+
+Estado: DOCUMENTACIÓN SOLAMENTE
+Alcance: procedimiento conceptual para lab/local o futura operación.
+Este slice NO aplica configuración en EMQX cloud ni en producción.
+
+Norma: backend/docs/CREDENTIAL_LIFECYCLE_CONTRACT.txt
+       specs/020-f4-credential-lifecycle/spec.md
+
+No incluir secretos reales, hashes, URLs de producción ni valores de env
+en tickets, capturas o commits. Usar únicamente placeholders.
+
+--------------------------------------------------------------------------------
+0. Declaración explícita
+
+- Documentación solamente.
+- No ejecutar apply/configure contra EMQX cloud desde este slice.
+- No habilitar CREDENTIAL_LIFECYCLE_ENABLED en producción sin completar
+  validaciones externas listadas abajo.
+- Abortar ante cualquier duda de autoridad (built-in vs HTTP) o secreto débil.
+
+--------------------------------------------------------------------------------
+1. Objetivo
+
+Configurar EMQX para que autenticación MQTT de devices use:
+
+  EMQX HTTP Authenticator
+    → Nest POST /mqtt/auth
+    → hashes en BD (current + pending según gracia F4)
+
+Tras el cambio, EMQX built-in NO debe ser la autoridad de password del lifecycle.
+
+--------------------------------------------------------------------------------
+2. Placeholders (únicos permitidos en ejemplos)
+
+  <NEST_MQTT_AUTH_BASE_URL>     Base HTTPS del API Nest (sin path de auth)
+  <MQTT_AUTH_PATH>              Path relativo, p.ej. /mqtt/auth
+  <MQTT_HTTP_AUTH_SECRET>       Secreto compartido broker ↔ Nest (≥32 chars)
+  <AUTH_HEADER_NAME>            Header de autenticación del callback
+                                (típico: Authorization)
+  <AUTH_HEADER_VALUE>           Valor del header, p.ej. Bearer <MQTT_HTTP_AUTH_SECRET>
+  <CONNECT_TIMEOUT_MS>          Timeout del HTTP authenticator en EMQX
+  <DEVICE_ID_PLACEHOLDER>       deviceId de prueba lab (no prod)
+  <PASSWORD_PLACEHOLDER>        password de prueba lab (no reutilizar en prod)
+
+Ejemplo conceptual de URL de callback (NO es un valor real):
+
+  <NEST_MQTT_AUTH_BASE_URL><MQTT_AUTH_PATH>
+
+Ejemplo conceptual de header:
+
+  <AUTH_HEADER_NAME>: <AUTH_HEADER_VALUE>
+
+--------------------------------------------------------------------------------
+3. Precondiciones (abortar si falta alguna)
+
+Antes de tocar el authenticator:
+
+  [ ] Nest expone POST /mqtt/auth detrás de TLS en el entorno objetivo.
+  [ ] Nest valida el header con <MQTT_HTTP_AUTH_SECRET> (fail-closed si falta/mismatch).
+  [ ] CREDENTIAL_LIFECYCLE_ENABLED permanece false hasta validación externa OK.
+  [ ] Hay backup/rollback documentado del authenticator actual (built-in u otro).
+  [ ] Lab o entorno aislado — nunca el primer ensayo en cloud prod.
+  [ ] Operador conoce el orden de despliegue: firmware F4 antes que backend C7.
+  [ ] No hay rotaciones no-terminales críticas sin plan de drain si se va a
+      cambiar autoridad de forma disruptiva.
+
+Abortar si:
+
+  - el secreto es corto, compartido en chat, o está hardcodeado en repo;
+  - el callback sería HTTP claro hacia Nest en un entorno que exige TLS;
+  - no se puede revertir al authenticator previo en < ventana de rollback >.
+
+--------------------------------------------------------------------------------
+4. Procedimiento conceptual (lab)
+
+Paso A — Nest
+
+  1. Configurar en el entorno lab el secreto compartido como
+     MQTT_HTTP_AUTH_SECRET = <MQTT_HTTP_AUTH_SECRET>
+     (vía mecanismo de secretos del entorno; no commitear).
+  2. Verificar que POST /mqtt/auth responde deny sin header válido.
+  3. Verificar allow con device conocido + password actual (hash BD).
+  4. Con flag false y sin no-terminales: lifecycle start sigue fail-closed.
+
+Paso B — EMQX (lab)
+
+  1. Crear/editar HTTP authenticator apuntando a
+     <NEST_MQTT_AUTH_BASE_URL><MQTT_AUTH_PATH>
+  2. Configurar header <AUTH_HEADER_NAME> = <AUTH_HEADER_VALUE>
+  3. Ajustar method POST, body según contrato EMQX→Nest (username/password
+     del CONNECT), timeout <CONNECT_TIMEOUT_MS>
+  4. Deshabilitar o degradar built-in password check para el listener de devices
+     SOLO en lab y solo tras smoke HTTP OK (ver §5).
+  5. No sincronizar passwords built-in como fuente de verdad del lifecycle F4.
+
+Paso C — Verificación mínima lab
+
+  1. CONNECT con <DEVICE_ID_PLACEHOLDER> + password actual → allow.
+  2. CONNECT con password incorrecto → deny.
+  3. (Opcional lifecycle) Con flag true en lab: prepare…proof vía /mqtt/auth
+     acepta pending solo en cutover|proof|finalize.
+  4. Confirmar ACL/topics F4 (prepare/saved/…/abort) sin topics legacy
+     credentials/ack.
+
+--------------------------------------------------------------------------------
+5. Validaciones pre-cambio (checklist)
+
+  [ ] Callback Nest alcanzable desde el nodo EMQX lab.
+  [ ] Header secreto verificado (401/deny sin secreto).
+  [ ] Relojes/proof no dependen de timestamps del payload device.
+  [ ] Plan de rollback escrito y ensayable.
+  [ ] Observabilidad: logs Nest sin password ni hashes.
+
+--------------------------------------------------------------------------------
+6. Validaciones post-cambio (checklist)
+
+  [ ] Devices lab conectan con password actual.
+  [ ] Deny con password erróneo.
+  [ ] Built-in ya no es autoridad efectiva del listener de devices (lab).
+  [ ] Flag sigue false en cualquier entorno “casi-prod” hasta OK externo.
+  [ ] No aparecen topic writes retain=true de credenciales.
+  [ ] Smoke placa + TLS (VALIDATION_PENDING del contrato) planificado aparte.
+
+--------------------------------------------------------------------------------
+7. Rollback
+
+Si falla smoke o hay denegaciones masivas:
+
+  1. Restaurar authenticator previo (built-in u otro documentado) EN LAB.
+  2. Mantener CREDENTIAL_LIFECYCLE_ENABLED=false.
+  3. No promover cambios a cloud/prod.
+  4. Si hay rotaciones no-terminales: no cortar gracia; preferir drain con
+     recovery Nest (finalize/commit) según contrato.
+  5. Investigar con logs redactados (sin secretos).
+
+--------------------------------------------------------------------------------
+8. Criterios de abortar (stop)
+
+Abortar y NO continuar hacia prod si:
+
+  - HTTP authenticator no alcanza Nest o timeout sistemático;
+  - allow/deny inconsistente respecto a hashes BD;
+  - se detecta dependencia de Mosquitto passwd para “probar” gracia dual-hash;
+  - se planea enable del flag sin smoke placa TLS;
+  - se pide aplicar este runbook directamente sobre EMQX cloud desde el slice C8.
+
+--------------------------------------------------------------------------------
+9. Enable producción (fuera de este slice)
+
+Solo tras validación externa explícita:
+
+  1. Authenticator HTTP EMQX verificado en lab (este runbook).
+  2. Smoke de placa con MQTT TLS OK.
+  3. Orden de despliegue firmware F4 → backend C7+ respetado.
+  4. Decisión humana de enable CREDENTIAL_LIFECYCLE_ENABLED.
+
+Hasta entonces el estado del feature permanece:
+
+  IMPLEMENTATION_COMPLETE — VALIDATION_PENDING
+
+No deploy-ready. No DONE.

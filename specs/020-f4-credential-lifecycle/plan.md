@@ -1,9 +1,24 @@
 # PLAN 020-F4 — Credential lifecycle (spec `5db0f65`+)
 
-Fuente normativa: `specs/020-f4-credential-lifecycle/spec.md` (freeze con
-relojes Nest, flag drain, E2E HTTP auth, orden C3/C7).
+Fuente normativa: `specs/020-f4-credential-lifecycle/spec.md`
 
-Sin ejecutar infraestructura en esta fase docs.
+**Estado del plan:** C1–C7 implementados; C8 docs en curso/entrega.
+**Status feature:** IMPLEMENTATION_COMPLETE — VALIDATION_PENDING
+**No DONE. No deploy-ready. Sin apply EMQX cloud.**
+
+### Evidencia (local)
+
+| Entrega | Evidencia |
+|---------|-----------|
+| C1–C3 / C3C | Schema + lifecycle Nest + `/mqtt/auth` grace + hard-rotate público 410 |
+| C4–C5 / C5.1 | Native policy + NVS-A + build `dev` |
+| C6 | E2E mock MQTT + `/mqtt/auth` real (Postgres test) |
+| C7 | `b698181` — retire F4-B; native + `run -e dev` PASS (C7.1) |
+| C8 | Contrato + runbook (este slice; documentación only) |
+
+Pendiente validación externa: authenticator HTTP EMQX lab; smoke placa TLS.
+
+Sin ejecutar infraestructura cloud en esta fase docs.
 
 ---
 
@@ -147,17 +162,26 @@ cd firmware && uvx --from platformio platformio test -e native -f test_credentia
 
 ## C7 — Retirar F4-B
 
-Solo después de C5+C6 y compat firmware:
+**Hecho** @ `b698181` tras C5+C6 + compat firmware (C7.1 native+dev PASS):
 
-- Eliminar `rotateCredentialsWithHandover`, `POST …/rotate-credentials`,
+- Eliminado `rotateCredentialsWithHandover`, `POST …/rotate-credentials`,
   topics legacy `credentials`/`ack`.
-- Hard-rotate HTTP ya tratado en C3 (verificar ausencia).
+- Hard-rotate HTTP público permanece 410 (C3C).
+- Orden despliegue futuro: firmware F4 → backend C7 (no desplegado aún).
 
 ---
 
 ## C8 — Docs
 
-Contrato addendum + runbook EMQX HTTP (precondiciones enable prod). Sin apply.
+**Entrega:**
+
+- `backend/docs/CREDENTIAL_LIFECYCLE_CONTRACT.txt`
+- `backend/docs/EMQX_HTTP_AUTH_RUNBOOK.txt`
+- Actualización de status/evidencia en `spec.md` / este `plan.md`
+
+Contrato + runbook EMQX HTTP (precondiciones enable prod).
+**Documentación solamente — no apply cloud.**
+Status honesto: IMPLEMENTATION_COMPLETE — VALIDATION_PENDING.
 
 ---
 
@@ -178,4 +202,5 @@ migration forward-only salvo orden humana.
 
 ## Criterio de salida
 
-Spec + este plan aprobados; implementar C1 primero; no push/deploy sin orden.
+C1–C8 entregados con status IMPLEMENTATION_COMPLETE — VALIDATION_PENDING.
+No push/deploy/enable prod sin orden humana + validación EMQX lab + smoke placa.
