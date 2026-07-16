@@ -275,7 +275,11 @@ describe('Provisioning F3 — HMAC e2e', () => {
 
     const good = signClaimV1(raw, CLAIM_SECRET, 'prov-hmac-bad', TEST_MAC, expiresAtUnix);
     const parts = good.split('.');
-    const badWire = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -1)}${parts[2].endsWith('A') ? 'B' : 'A'}`;
+    // Mutate first Base64URL char (fully used bits). Last-char A↔B can be a no-op
+    // for 16-byte payloads (4 unused padding bits) and falsely accept the claim.
+    const sig = parts[2];
+    const badSig = `${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
+    const badWire = `${parts[0]}.${parts[1]}.${badSig}`;
 
     const res = await request(app.getHttpServer())
       .post('/provision')
