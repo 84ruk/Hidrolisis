@@ -157,7 +157,7 @@ describe('Provisioning F3 — smoke e2e', () => {
     expect(res.body.code).toBe('TOKEN_INVALID');
   });
 
-  it('broker failure: token recuperable tras fallo de rotación', async () => {
+  it('broker failure: claim consumido; mismo token no reutilizable; nuevo generate sí', async () => {
     await seedDevice(prisma, 'prov-f3-broker', { tenantId, isAllowed: true });
 
     const genRes = await request(app.getHttpServer())
@@ -174,16 +174,28 @@ describe('Provisioning F3 — smoke e2e', () => {
 
     expect(failRes.body.code).toBe('BACKEND_UNAVAILABLE');
 
+    // F3A: consume atómico ocurre antes de rotate → claim no reutilizable.
     const afterFail = await prisma.device.findUnique({
       where: { deviceId: 'prov-f3-broker' },
     });
-    expect(afterFail?.provisioningCodeHash).toBeTruthy();
+    expect(afterFail?.provisioningCodeHash).toBeNull();
 
     mockEmqx.syncDeviceUser.mockResolvedValue(undefined);
 
-    await request(app.getHttpServer())
+    const retrySame = await request(app.getHttpServer())
       .post('/provision')
       .send({ claimToken: genRes.body.code, macAddress: TEST_MAC })
+      .expect(401);
+    expect(retrySame.body.code).toBe('TOKEN_INVALID');
+
+    const gen2 = await request(app.getHttpServer())
+      .post('/devices/prov-f3-broker/provision/generate')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post('/provision')
+      .send({ claimToken: gen2.body.code, macAddress: TEST_MAC })
       .expect(200);
   });
 });
