@@ -242,6 +242,18 @@ enum DeviceStatus {
   UPDATING
 }
 
+/// Estados del lifecycle F4 de rotación MQTT (snake_case idéntico en SQL).
+enum CredentialRotationStatus {
+  pending_delivery
+  pending_device_save
+  pending_broker_cutover
+  pending_proof
+  pending_finalize
+  completed
+  aborted
+  failed_needs_operator
+}
+
 /// Dispositivo físico ESP32 registrado en el sistema.
 /// isAllowed = false hasta que un Admin lo apruebe manualmente.
 model Device {
@@ -311,11 +323,51 @@ model Device {
   config             DeviceConfig?
   assignedFirmwareId String?          @map("assigned_firmware_id")
   assignedFirmware   FirmwareRelease? @relation(fields: [assignedFirmwareId], references: [id])
+  credentialRotations DeviceCredentialRotation[]
 
   @@index([lastSeenAt])
   @@index([status])
   @@index([tenantId])
   @@map("devices")
+}
+
+/// Rotación de credenciales MQTT (F4). FK deviceId → Device.id (cuid), no al MQTT deviceId.
+/// pendingSecretHash = argon2 únicamente; nunca plaintext.
+model DeviceCredentialRotation {
+  id         String @id @default(cuid())
+  /// ID público de protocolo (MQTT/API).
+  rotationId String @unique @map("rotation_id")
+  /// FK a Device.id (PK cuid).
+  deviceId   String @map("device_id")
+  device     Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  status CredentialRotationStatus
+
+  /// Hash argon2 del secret pendiente. Null tras completed/aborted limpio.
+  pendingSecretHash String? @map("pending_secret_hash")
+
+  actorUserId String? @map("actor_user_id")
+  reason      String?
+
+  /// Clocks de recepción Nest (nunca timestamps del payload device).
+  pendingAuthAt      DateTime? @map("pending_auth_at")
+  connectedAt        DateTime? @map("connected_at")
+  proofHeartbeatAt   DateTime? @map("proof_heartbeat_at")
+  preparePublishedAt DateTime? @map("prepare_published_at")
+  savedAt            DateTime? @map("saved_at")
+  commitPublishedAt  DateTime? @map("commit_published_at")
+  finalizePublishedAt DateTime? @map("finalize_published_at")
+  finalizedAt        DateTime? @map("finalized_at")
+  proofAt            DateTime? @map("proof_at")
+  completedAt        DateTime? @map("completed_at")
+  abortedAt          DateTime? @map("aborted_at")
+  failedAt           DateTime? @map("failed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([deviceId])
+  @@map("device_credential_rotations")
 }
 
 // ──────────────────────────────────────────────
