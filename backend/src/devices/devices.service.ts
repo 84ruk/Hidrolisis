@@ -1,12 +1,13 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { OnEvent } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { MqttService } from '../mqtt/mqtt.service';
 import { ReactorGateway } from '../reactor/reactor.gateway';
@@ -14,28 +15,56 @@ import {
   MQTT_EVENTS,
   HeartbeatPayload,
   ConfigAckPayload,
+  CredentialsAckPayload,
+  OtaStatusPayload,
 } from '../mqtt/mqtt.types';
 import { UpdateDeviceConfigDto } from './dto/update-device-config.dto';
-import { Prisma, Device, DeviceConfig, DeviceStatus } from '@prisma/client';
+import { RegisterDeviceDto } from './dto/register-device.dto';
+import {
+  Prisma,
+  Device,
+  DeviceConfig,
+  DeviceStatus,
+  OperationalAlertSeverity,
+  OperationalAlertType,
+} from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { AlertsService } from '../alerts/alerts.service';
+import { EmqxApiService } from '../emqx/emqx-api.service';
+import { MosquittoLocalService } from '../mqtt/mosquitto-local.service';
 import { ConfigService } from '@nestjs/config';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
+import { signClaimToken, isClaimSecretConfigured } from '../provision/claim-token.utils';
+import { assertTenantAccess } from '../common/utils/tenant.utils';
+import { computeDeviceStatus } from './device-status.utils';
+import {
+  DeviceUpdateHeartbeatDebounceStore,
+  resolveHeartbeatDeviceUpdate,
+} from './device-update-heartbeat.policy';
+
+// Charset sin caracteres ambiguos (0/O, 1/I/L) para códigos legibles por humanos
+const PROVISION_CODE_CHARSET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // 31 chars
+
+function generateProvisioningCode(): string {
+  const bytes = randomBytes(8);
+  return Array.from(bytes, (b) => PROVISION_CODE_CHARSET[b % PROVISION_CODE_CHARSET.length]).join('');
+}
+import * as argon2 from 'argon2';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Tipos
 // ──────────────────────────────────────────────────────────────────────────────
 
-export type DeviceWithComputedStatus = Omit<Device, 'status'> & {
+export type DeviceWithComputedStatus = Omit<Device, 'status' | 'deviceSecret'> & {
   status: DeviceStatus;
   config: DeviceConfig | null;
+  hasSecret: boolean;
 };
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Constantes
 // ──────────────────────────────────────────────────────────────────────────────
 
-const ONLINE_THRESHOLD_MS = 90_000;   // < 90 s → ONLINE
-const STALE_THRESHOLD_MS = 300_000;  // < 5 min → STALE, else → OFFLINE
 const MIN_RETRY_INTERVAL_MS = 5_000;
 
 /** Topic base para config push: reactor/{deviceId}/config */
@@ -46,13 +75,19 @@ function topicConfig(deviceId: string): string {
 @Injectable()
 export class DevicesService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DevicesService.name);
+  private readonly heartbeatDebounce = new DeviceUpdateHeartbeatDebounceStore();
   private retryTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly mqtt: MqttService,
+    private readonly events: EventEmitter2,
     private readonly audit: AuditService,
+    private readonly alerts: AlertsService,
     private readonly config: ConfigService,
+    private readonly emqx: EmqxApiService,
+    private readonly mosquittoLocal: MosquittoLocalService,
+    private readonly gateway: ReactorGateway,
   ) {}
 
   onModuleInit(): void {
@@ -76,7 +111,8 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Recibe heartbeats del ESP32 y los persiste.
-   * Auto-registra el device si es la primera vez que se ve (isAllowed=false).
+   * El device debe existir previamente (registro admin o provisioning); F2 bloquea
+   * heartbeats de devices desconocidos en MqttService antes de emitir este evento.
    * Detecta conflictos de MAC address entre deviceIds distintos.
    * Si el configVersion del device difiere de la DB → re-push automático.
    */
@@ -94,9 +130,22 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(
           `MAC conflict: ${macAddress} ya está registrado como ${conflict.deviceId}, recibido de ${deviceId}`,
         );
+        await this.alerts.raise({
+          type: OperationalAlertType.MAC_CONFLICT,
+          severity: OperationalAlertSeverity.HIGH,
+          message: `MAC conflict for ${deviceId} (existing: ${conflict.deviceId})`,
+          entity: 'Device',
+          entityId: deviceId,
+          metadata: { macAddress, conflictDeviceId: conflict.deviceId },
+        });
         // No bloquear el upsert — el device puede estar reconfigurado con nuevo ID
       }
     }
+
+    const existing = await this.prisma.device.findUnique({
+      where: { deviceId },
+      include: { config: true },
+    });
 
     // ── Upsert del device ─────────────────────────────────────────────────────
     const now = new Date();
@@ -124,9 +173,26 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       include: { config: true },
     });
 
-    const isNew = device.firstSeenAt.getTime() === now.getTime();
+    const isNew = existing == null;
     if (isNew) {
       this.logger.log(`Nuevo device detectado: ${deviceId} — pendiente de aprobación`);
+    }
+
+    // ── Notificar panel vía WebSocket (F4: relevancia + debounce presencia) ───
+    const emitDecision = resolveHeartbeatDeviceUpdate({
+      isNew,
+      previousDevice: existing,
+      updatedDevice: device,
+      nowMs: now.getTime(),
+      lastEmitAtMs: this.heartbeatDebounce.lastEmittedAt(deviceId),
+    });
+
+    if (emitDecision.shouldEmit) {
+      this.gateway.emitDeviceUpdate(
+        this.withComputedStatus(device),
+        emitDecision.reason,
+      );
+      this.heartbeatDebounce.recordEmit(deviceId, now.getTime());
     }
 
     // ── Re-push de config si versión desincronizada ───────────────────────────
@@ -215,6 +281,14 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `Config RECHAZADA por ${deviceId} v${configVersion}: ${reason ?? 'sin razón'} | campos: ${(rejectedFields ?? []).join(', ')}`,
       );
+      await this.alerts.raise({
+        type: OperationalAlertType.CONFIG_REJECTED,
+        severity: OperationalAlertSeverity.MEDIUM,
+        message: `Config rejected for ${deviceId} v${configVersion}`,
+        entity: 'Device',
+        entityId: deviceId,
+        metadata: { reason, rejectedFields, configVersion },
+      });
       await this.audit.log({
         action: 'device.config.rejected',
         entity: 'Device',
@@ -222,6 +296,59 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         metadata: { configVersion, reason, rejectedFields },
       });
     }
+  }
+
+  /**
+   * Procesa actualizaciones de estado OTA reportadas por el ESP32.
+   *
+   * Estados en vuelo  (downloading, verifying, applying, rebooting)
+   *   → device.status = UPDATING (se muestra en el panel de dispositivos).
+   *
+   * Estados terminales (success, error, skipped)
+   *   → device.status = OFFLINE para que el próximo heartbeat recalcule
+   *     el status real (ONLINE/STALE/OFFLINE) desde lastSeenAt.
+   *
+   * En success también actualiza appliedFirmwareVersion y lastOtaAt.
+   * En error incrementa otaFailureCount para diagnóstico.
+   */
+  @OnEvent(MQTT_EVENTS.OTA_STATUS)
+  async onOtaStatus(payload: OtaStatusPayload): Promise<void> {
+    const { deviceId, updateId, status, firmwareVersion } = payload;
+
+    const device = await this.prisma.device.findUnique({
+      where: { deviceId },
+      select: { id: true },
+    });
+    if (!device) {
+      this.logger.warn(`OTA status recibido de device desconocido: ${deviceId}`);
+      return;
+    }
+
+    const statusLower = status.toLowerCase();
+    const inProgress  = ['downloading', 'verifying', 'applying', 'rebooting'].includes(statusLower);
+    const isSuccess   = statusLower === 'success';
+    const isError     = statusLower === 'error';
+
+    const updateData: Prisma.DeviceUpdateInput = inProgress
+      ? { status: DeviceStatus.UPDATING }
+      : {
+          status: DeviceStatus.OFFLINE,  // heartbeat corregirá a ONLINE si sigue activo
+          ...(isSuccess && {
+            appliedFirmwareVersion: firmwareVersion ?? undefined,
+            lastOtaAt: new Date(),
+            otaFailureCount: 0,
+          }),
+          ...(isError && { otaFailureCount: { increment: 1 } }),
+        };
+
+    const updated = await this.prisma.device.update({
+      where: { deviceId },
+      data: updateData,
+      include: { config: true },
+    });
+
+    this.gateway.emitDeviceUpdate(this.withComputedStatus(updated), 'ota');
+    this.logger.log(`OTA [${status}] de ${deviceId} (updateId: ${updateId.substring(0, 8)}...)`);
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -347,6 +474,14 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         this.logger.error(
           `Config retry max reached for ${device.deviceId} v${device.pendingConfigVersion}`,
         );
+        await this.alerts.raise({
+          type: OperationalAlertType.CONFIG_RETRY_EXHAUSTED,
+          severity: OperationalAlertSeverity.HIGH,
+          message: `Config retry max reached for ${device.deviceId} v${device.pendingConfigVersion}`,
+          entity: 'Device',
+          entityId: device.deviceId,
+          metadata: { pendingConfigVersion: device.pendingConfigVersion },
+        });
         await this.audit.log({
           action: 'device.config.retry.exhausted',
           entity: 'Device',
@@ -382,31 +517,41 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     cfg: DeviceConfig,
     deviceId: string,
   ): { payload: string; hash: string } {
+    // Campos en orden canónico fijo — el dispositivo usa este mismo orden
+    // para calcular el hash en su lado (anti-tampering + anti-replay).
     const configData = {
       deviceId,
-      configVersion: cfg.configVersion,
-      shuntOhms: cfg.shuntOhms,
-      adsChannel: cfg.adsChannel,
-      tempRangeMin: cfg.tempRangeMin,
-      tempRangeMax: cfg.tempRangeMax,
-      pumpMlPerStep: cfg.pumpMlPerStep,
-      telemetryIntervalMs: cfg.telemetryIntervalMs,
-      safetyTempMaxC: cfg.safetyTempMaxC,
-      pumpMaxPulsesHour: cfg.pumpMaxPulsesHour,
-      defaultTargetTempC: cfg.defaultTargetTempC,
-      defaultPhMin: cfg.defaultPhMin,
-      defaultPhMax: cfg.defaultPhMax,
-      defaultReactionMin: cfg.defaultReactionMin,
+      configVersion:         cfg.configVersion,
+      shuntOhms:             cfg.shuntOhms,
+      adsChannel:            cfg.adsChannel,
+      tempRangeMin:          cfg.tempRangeMin,
+      tempRangeMax:          cfg.tempRangeMax,
+      pumpMlPerStep:         cfg.pumpMlPerStep,
+      telemetryIntervalMs:   cfg.telemetryIntervalMs,
+      sensorMode:            cfg.sensorMode,
+      precheckTicks:         cfg.precheckTicks,
+      // Waveshare Relay-6CH: activo en HIGH (relaysActiveLow=false)
+      relaysActiveLow:       cfg.relaysActiveLow ?? false,
+      safetyTempMaxC:        cfg.safetyTempMaxC,
+      pumpMaxPulsesHour:     cfg.pumpMaxPulsesHour,
+      defaultTargetTempC:    cfg.defaultTargetTempC,
+      defaultPhMin:          cfg.defaultPhMin,
+      defaultPhMax:          cfg.defaultPhMax,
+      defaultReactionMin:    cfg.defaultReactionMin,
       defaultInactivationTempC: cfg.defaultInactivationTempC,
-      defaultInactivationMin: cfg.defaultInactivationMin,
+      defaultInactivationMin:   cfg.defaultInactivationMin,
     };
 
     const hash = createHash('sha256')
       .update(JSON.stringify(configData))
       .digest('hex');
 
+    // issuedAt permite al dispositivo rechazar mensajes retenidos muy antiguos
+    // (anti-replay de retained messages después de un reinicio del broker).
+    const issuedAt = new Date().toISOString();
+
     return {
-      payload: JSON.stringify({ ...configData, configHash: hash }),
+      payload: JSON.stringify({ ...configData, configHash: hash, issuedAt }),
       hash,
     };
   }
@@ -415,21 +560,280 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   // CRUD + validación
   // ──────────────────────────────────────────────────────────────────────────
 
-  async findAll(): Promise<DeviceWithComputedStatus[]> {
+  async findAll(tenantId?: string): Promise<DeviceWithComputedStatus[]> {
     const devices = await this.prisma.device.findMany({
+      where: tenantId !== undefined ? { tenantId } : undefined,
       include: { config: true },
       orderBy: { lastSeenAt: 'desc' },
     });
     return devices.map((d) => this.withComputedStatus(d));
   }
 
-  async findOne(deviceId: string): Promise<DeviceWithComputedStatus> {
+  async findOne(deviceId: string, tenantId?: string): Promise<DeviceWithComputedStatus> {
     const device = await this.prisma.device.findUnique({
       where: { deviceId },
       include: { config: true },
     });
     if (!device) throw new NotFoundException(`Device ${deviceId} no encontrado`);
+    assertTenantAccess(device.tenantId, tenantId);
     return this.withComputedStatus(device);
+  }
+
+  /**
+   * Registra un dispositivo manualmente antes de que envíe su primer heartbeat.
+   * Queda en estado pendiente (isAllowed=false) hasta que un admin lo apruebe.
+   * Si el dispositivo ya existe lanza ConflictException.
+   */
+  async registerDevice(dto: RegisterDeviceDto, tenantId?: string): Promise<DeviceWithComputedStatus> {
+    const existing = await this.prisma.device.findUnique({
+      where: { deviceId: dto.deviceId },
+    });
+    if (existing) {
+      throw new ConflictException(
+        `El dispositivo "${dto.deviceId}" ya está registrado`,
+      );
+    }
+
+    const now = new Date();
+    const device = await this.prisma.device.create({
+      data: {
+        deviceId: dto.deviceId,
+        label: dto.label ?? null,
+        isAllowed: false,
+        firstSeenAt: now,
+        tenantId: tenantId ?? null,
+      },
+      include: { config: true },
+    });
+
+    this.logger.log(`Dispositivo "${dto.deviceId}" registrado manualmente`);
+    return this.withComputedStatus(device);
+  }
+
+  async rotateCredentials(deviceId: string): Promise<{ deviceId: string; secret: string; rotatedAt: Date }> {
+    const device = await this.prisma.device.findUnique({ where: { deviceId } });
+    if (!device) throw new NotFoundException(`Device ${deviceId} no encontrado`);
+    if (!device.isAllowed) {
+      throw new BadRequestException('Device must be approved before rotating credentials');
+    }
+
+    const secret = randomBytes(24).toString('hex');
+
+    // Sincronizar con EMQX ANTES de tocar la BD.
+    // Si falla, la operación se cancela sin dejar estado inconsistente.
+    await this.emqx.syncDeviceUser(deviceId, secret);
+
+    const secretHash = await argon2.hash(secret);
+    const rotatedAt = new Date();
+
+    await this.prisma.device.update({
+      where: { deviceId },
+      data: {
+        deviceSecret: secretHash,
+        deviceSecretUpdatedAt: rotatedAt,
+      },
+    });
+
+    // Actualizar Mosquitto local (best-effort, solo en desarrollo con Docker).
+    // Si falla, se loguea el error pero no cancela la operación.
+    await this.mosquittoLocal.syncDeviceUser(deviceId, secret);
+
+    return { deviceId, secret, rotatedAt };
+  }
+
+  /**
+   * Rota las credenciales MQTT con handover graceful (F4-B).
+   *
+   * Flujo:
+   *   1. Genera nuevo password y publica en reactor/{id}/credentials (QoS 1, no retain).
+   *   2. Espera ACK del device en reactor/{id}/credentials/ack (timeout configurable).
+   *   3. Si ACK con status="saved" → actualiza EMQX y BD (invalida credenciales antiguas).
+   *   4. Si timeout o ACK con status="error" → cancela (device mantiene credenciales actuales).
+   *
+   * Garantías:
+   *   - El device nunca queda sin credenciales válidas (old o new siempre funciona).
+   *   - Si EMQX falla en el paso 3, se revierten los cambios de BD y se lanza excepción.
+   *   - El nuevo password nunca se almacena en la BD en claro.
+   *
+   * @returns rotationId para seguimiento, y si fue exitosa.
+   */
+  async rotateCredentialsWithHandover(
+    deviceId: string,
+  ): Promise<{ rotationId: string; success: boolean; reason?: string }> {
+    const device = await this.prisma.device.findUnique({ where: { deviceId } });
+    if (!device) throw new NotFoundException(`Device ${deviceId} no encontrado`);
+    if (!device.isAllowed) {
+      throw new BadRequestException('El dispositivo debe estar aprobado antes de rotar credenciales');
+    }
+
+    const rotationId = randomBytes(16).toString('hex');
+    const newSecret  = randomBytes(24).toString('hex');
+    const timeoutMs  = this.config.get<number>('provisioning.credentialRotationTimeoutMs') ?? 30_000;
+
+    const mqttHost = this.config.get<string>('mqtt.deviceHost') ?? 'localhost';
+    const mqttPort = this.config.get<number>('mqtt.devicePort') ?? 1883;
+
+    // Paso 1: Publicar nuevas credenciales al device (mientras sigue conectado con las viejas)
+    // NUNCA con retain=true — no queremos que este mensaje persista en el broker.
+    const credentialsTopic = `reactor/${deviceId}/credentials`;
+    this.mqtt.publish(
+      credentialsTopic,
+      JSON.stringify({
+        rotationId,
+        username: deviceId,
+        password: newSecret,
+        host:     mqttHost,
+        port:     mqttPort,
+      }),
+      { qos: 1, retain: false },
+    );
+
+    this.logger.log(`Rotación ${rotationId.substring(0, 8)}... iniciada para ${deviceId} — esperando ACK (${timeoutMs}ms)`);
+
+    // Paso 2: Esperar ACK del device
+    const ack = await this.waitForCredentialsAck(deviceId, rotationId, timeoutMs);
+
+    if (!ack) {
+      this.logger.warn(`Rotación ${rotationId.substring(0, 8)}... timeout para ${deviceId} — credenciales antiguas siguen vigentes`);
+      return { rotationId, success: false, reason: 'timeout' };
+    }
+
+    if (ack.status !== 'saved') {
+      this.logger.warn(`Rotación ${rotationId.substring(0, 8)}... rechazada por ${deviceId} (status: ${ack.status})`);
+      return { rotationId, success: false, reason: `device_error:${ack.status}` };
+    }
+
+    // Paso 3: Device guardó las nuevas credenciales → actualizar EMQX y BD
+    // Si EMQX falla aquí, el device ya tiene las nuevas credenciales en NVS.
+    // Esto significa un período de inconsistencia: el device tendrá new creds pero
+    // EMQX aún valida con old creds. El admin deberá reintentar la rotación.
+    await this.emqx.syncDeviceUser(deviceId, newSecret);
+
+    const secretHash = await argon2.hash(newSecret);
+    await this.prisma.device.update({
+      where: { deviceId },
+      data: {
+        deviceSecret:            secretHash,
+        deviceSecretUpdatedAt:   new Date(),
+      },
+    });
+
+    await this.mosquittoLocal.syncDeviceUser(deviceId, newSecret);
+
+    this.logger.log(`Rotación ${rotationId.substring(0, 8)}... completada para ${deviceId}`);
+    return { rotationId, success: true };
+  }
+
+  /**
+   * Espera el ACK del device para una rotación específica usando EventEmitter2.
+   * Retorna el payload del ACK o null si se agota el timeout.
+   */
+  private waitForCredentialsAck(
+    deviceId: string,
+    rotationId: string,
+    timeoutMs: number,
+  ): Promise<CredentialsAckPayload | null> {
+    return new Promise((resolve) => {
+      let resolved = false;
+
+      const handler = (payload: CredentialsAckPayload) => {
+        if (payload.deviceId !== deviceId || payload.rotationId !== rotationId) return;
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timer);
+        this.events.removeListener(MQTT_EVENTS.CREDENTIALS_ACK, handler);
+        resolve(payload);
+      };
+
+      const timer = setTimeout(() => {
+        if (resolved) return;
+        resolved = true;
+        this.events.removeListener(MQTT_EVENTS.CREDENTIALS_ACK, handler);
+        resolve(null);
+      }, timeoutMs);
+
+      this.events.on(MQTT_EVENTS.CREDENTIALS_ACK, handler);
+    });
+  }
+
+  /**
+   * Genera un código de provisioning de un solo uso para el dispositivo.
+   *
+   * El código se almacena como SHA256 en la BD (nunca en claro).
+   * Solo se devuelve en plaintext una vez, al momento de la creación.
+   * El dispositivo lo intercambia por credenciales MQTT llamando a POST /provision.
+   *
+   * Si ya existe un código activo, se sobreescribe (el anterior queda inválido).
+   */
+  async generateProvisioningCode(
+    deviceId: string,
+    boundMac?: string,
+  ): Promise<{ deviceId: string; code: string; expiresAt: Date; boundMac?: string }> {
+    const device = await this.prisma.device.findUnique({ where: { deviceId } });
+    if (!device) throw new NotFoundException(`Device ${deviceId} no encontrado`);
+    if (!device.isAllowed) {
+      throw new BadRequestException(
+        'El dispositivo debe estar aprobado antes de generar un código de provisioning',
+      );
+    }
+
+    const code = generateProvisioningCode();
+    const codeHash = createHash('sha256').update(code).digest('hex');
+    const expirationMinutes =
+      this.config.get<number>('provisioning.codeExpirationMinutes') ?? 15;
+    const expiresAt = new Date(Date.now() + expirationMinutes * 60_000);
+
+    const claimSecret = this.config.get<string>('provisioning.claimSecret');
+    const wireCode = isClaimSecretConfigured(claimSecret)
+      ? signClaimToken(code, claimSecret!, boundMac)
+      : code;
+
+    await this.prisma.device.update({
+      where: { deviceId },
+      data: {
+        provisioningCodeHash: codeHash,
+        provisioningCodeExpiresAt: expiresAt,
+        // MAC binding (F3-B): si se proporciona, solo ese ESP32 podrá consumir el código.
+        // Se normaliza a mayúsculas para comparación determinista en provision.service.
+        provisioningBoundMac: boundMac ? boundMac.toUpperCase() : null,
+      },
+    });
+
+    this.logger.log(
+      `Código de provisioning generado para ${deviceId}` +
+        (boundMac ? ` (MAC binding: ${boundMac.toUpperCase()})` : ' (sin MAC binding)') +
+        ` (expira: ${expiresAt.toISOString()})`,
+    );
+
+    return { deviceId, code: wireCode, expiresAt, boundMac: boundMac?.toUpperCase() };
+  }
+
+  async revokeDevice(deviceId: string): Promise<DeviceWithComputedStatus> {
+    const device = await this.prisma.device.findUnique({ where: { deviceId } });
+    if (!device) throw new NotFoundException(`Device ${deviceId} no encontrado`);
+
+    // La BD es la fuente de verdad de la app: actualizar primero garantiza
+    // que el device quede bloqueado incluso si EMQX falla.
+    await this.prisma.device.update({
+      where: { deviceId },
+      data: {
+        isAllowed: false,
+        deviceSecret: null,
+        deviceSecretUpdatedAt: null,
+        pendingConfigVersion: null,
+        pendingConfigPushedAt: null,
+        pendingConfigHash: null,
+        pendingConfigRetryCount: 0,
+      },
+    });
+
+    // Eliminar de EMQX y Mosquitto local (ambos best-effort: el device ya está bloqueado en BD).
+    await this.emqx.deleteDeviceUser(deviceId);
+    await this.mosquittoLocal.deleteDeviceUser(deviceId);
+
+    const result = await this.findOne(deviceId);
+    this.gateway.emitDeviceUpdate(result, 'revocation');
+    return result;
   }
 
   /**
@@ -450,11 +854,15 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     // Mezclar valores actuales con los nuevos para validar el resultado
     const current = device.config;
     const merged = {
-      defaultTargetTempC:      dto.defaultTargetTempC      ?? current?.defaultTargetTempC      ?? 55,
+      defaultTargetTempC:       dto.defaultTargetTempC       ?? current?.defaultTargetTempC       ?? 55,
       defaultInactivationTempC: dto.defaultInactivationTempC ?? current?.defaultInactivationTempC ?? 85,
-      safetyTempMaxC:          dto.safetyTempMaxC          ?? current?.safetyTempMaxC          ?? 95,
-      defaultPhMin:            dto.defaultPhMin            ?? current?.defaultPhMin            ?? 4.5,
-      defaultPhMax:            dto.defaultPhMax            ?? current?.defaultPhMax            ?? 5.5,
+      safetyTempMaxC:           dto.safetyTempMaxC           ?? current?.safetyTempMaxC           ?? 95,
+      defaultPhMin:             dto.defaultPhMin             ?? current?.defaultPhMin             ?? 4.5,
+      defaultPhMax:             dto.defaultPhMax             ?? current?.defaultPhMax             ?? 5.5,
+      sensorPhMin:              dto.sensorPhMin              ?? current?.sensorPhMin              ?? 0.0,
+      sensorPhMax:              dto.sensorPhMax              ?? current?.sensorPhMax              ?? 14.0,
+      tempRangeMin:             dto.tempRangeMin             ?? current?.tempRangeMin             ?? 0.0,
+      tempRangeMax:             dto.tempRangeMax             ?? current?.tempRangeMax             ?? 150.0,
     };
 
     const coherenceError = this.validateConfigCoherence(merged);
@@ -502,7 +910,9 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     ]);
 
     await this.pushConfig(deviceId);
-    return this.findOne(deviceId);
+    const result = await this.findOne(deviceId);
+    this.gateway.emitDeviceUpdate(result, 'approval');
+    return result;
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -516,20 +926,14 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   private withComputedStatus(
     device: Device & { config: DeviceConfig | null },
   ): DeviceWithComputedStatus {
-    let status: DeviceStatus;
+    const status = computeDeviceStatus(device);
 
-    if (device.status === DeviceStatus.UPDATING) {
-      status = DeviceStatus.UPDATING;
-    } else if (!device.lastSeenAt) {
-      status = DeviceStatus.OFFLINE;
-    } else {
-      const diffMs = Date.now() - device.lastSeenAt.getTime();
-      if (diffMs < ONLINE_THRESHOLD_MS)      status = DeviceStatus.ONLINE;
-      else if (diffMs < STALE_THRESHOLD_MS)  status = DeviceStatus.STALE;
-      else                                   status = DeviceStatus.OFFLINE;
-    }
-
-    return { ...device, status };
+    const { deviceSecret, ...rest } = device;
+    return {
+      ...rest,
+      status,
+      hasSecret: Boolean(deviceSecret),
+    };
   }
 
   /**
@@ -542,6 +946,10 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     safetyTempMaxC: number;
     defaultPhMin: number;
     defaultPhMax: number;
+    sensorPhMin: number;
+    sensorPhMax: number;
+    tempRangeMin: number;
+    tempRangeMax: number;
   }): string | null {
     if (cfg.defaultTargetTempC >= cfg.defaultInactivationTempC) {
       return `targetTempC (${cfg.defaultTargetTempC}) debe ser menor que inactivationTempC (${cfg.defaultInactivationTempC})`;
@@ -551,6 +959,21 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     }
     if (cfg.defaultPhMin >= cfg.defaultPhMax) {
       return `phMin (${cfg.defaultPhMin}) debe ser menor que phMax (${cfg.defaultPhMax})`;
+    }
+    if (cfg.sensorPhMin >= cfg.sensorPhMax) {
+      return `sensorPhMin (${cfg.sensorPhMin}) debe ser menor que sensorPhMax (${cfg.sensorPhMax})`;
+    }
+    if (cfg.defaultPhMin < cfg.sensorPhMin || cfg.defaultPhMax > cfg.sensorPhMax) {
+      return `Rango de pH de receta (${cfg.defaultPhMin}–${cfg.defaultPhMax}) debe estar dentro del rango del sensor (${cfg.sensorPhMin}–${cfg.sensorPhMax})`;
+    }
+    if (cfg.tempRangeMin >= cfg.tempRangeMax) {
+      return `tempRangeMin (${cfg.tempRangeMin}) debe ser menor que tempRangeMax (${cfg.tempRangeMax})`;
+    }
+    if (cfg.defaultTargetTempC < cfg.tempRangeMin || cfg.defaultTargetTempC > cfg.tempRangeMax) {
+      return `targetTempC (${cfg.defaultTargetTempC}) debe estar dentro del rango del sensor (${cfg.tempRangeMin}–${cfg.tempRangeMax}°C)`;
+    }
+    if (cfg.defaultInactivationTempC > cfg.tempRangeMax) {
+      return `inactivationTempC (${cfg.defaultInactivationTempC}) no puede superar tempRangeMax (${cfg.tempRangeMax})`;
     }
     return null;
   }

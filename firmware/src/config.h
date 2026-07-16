@@ -1,52 +1,163 @@
 #pragma once
 
 // ─── Firmware ──────────────────────────────────────────────────────────────────
-#define FIRMWARE_VERSION  "1.0.0"
+#define FIRMWARE_VERSION     "1.0.0"
+#define FIRMWARE_VERSION_INT 10000U   // major*10000 + minor*100 + patch — para comparación OTA
 
 // ─── WiFi ──────────────────────────────────────────────────────────────────────
-#define WIFI_SSID       "YOUR_SSID"
-#define WIFI_PASSWORD   "YOUR_PASSWORD"
+// Las credenciales WiFi se recopilan en el portal SoftAP durante el provisioning
+// y se almacenan en NVS (namespace "wifi_cfg"). No hay credenciales en compile time.
+// Ver: firmware/src/config/WifiCredentials.h
 
-// ─── MQTT ──────────────────────────────────────────────────────────────────────
-// IP del broker en la red local (donde corre docker compose)
-#define MQTT_BROKER     "192.168.1.100"
-#define MQTT_PORT       1883
-#define MQTT_CLIENT_ID  "reactor-001"
-#define DEVICE_ID       "reactor-001"
+// ─── Dispositivo ───────────────────────────────────────────────────────────────
+// El deviceId se recibe del backend en la respuesta de provisioning (campo "deviceId")
+// y se almacena en NVS como parte de las credenciales MQTT (MqttCredentials.username).
+// No hay DEVICE_ID en compile time.
+// Ver: firmware/src/config/MqttCredentials.h
 
-// Credenciales MQTT — deben coincidir con mosquitto/passwd generado por setup-mqtt-auth.sh
-// Dejar vacío ("") si el broker corre sin autenticación (desarrollo local)
-#define MQTT_USERNAME   ""
-#define MQTT_PASSWORD   ""
+// ─── SoftAP provisioning ───────────────────────────────────────────────────────
+// Contraseña WPA2 del punto de acceso que abre el ESP32 en modo provisioning.
+// El SSID será "reactor-setup-XXYY" (últimos 2 bytes del MAC).
+#define SOFTAP_PASSWORD "Reactor2024!"
+
+// ─── Provisioning — URL del backend ───────────────────────────────────────────
+// Preferencia: SoftAP (campo "URL del backend") → NVS → PROVISION_URL compile-time.
+// Ya NO hay IP LAN hardcodeado silencioso (evita flashear con 192.168.x.x equivocado).
+//
+// Opcional en compile: -DPROVISION_URL=\"http://TU_IP:3001/provision\"
+//   Solo se usa como prefill/fallback si el operador no guarda otra URL en SoftAP.
+//
+// En env:prod, si defines PROVISION_URL debe ser https://
+#ifdef BUILD_ENV_PROD
+  #ifndef PROVISION_URL
+    #define PROVISION_URL   ""
+  #endif
+  // Vacío OK (SoftAP pide URL). Si se define, debe ser https://
+  static_assert(
+    sizeof(PROVISION_URL) <= 1 ||
+    (PROVISION_URL[0]=='h' && PROVISION_URL[1]=='t' &&
+     PROVISION_URL[2]=='t' && PROVISION_URL[3]=='p' &&
+     PROVISION_URL[4]=='s'),
+    "PROVISION_URL debe usar https:// en builds de produccion (o dejarse vacio)"
+  );
+#else
+  #ifndef PROVISION_URL
+    #define PROVISION_URL   ""
+  #endif
+#endif
+
+// ─── MQTT broker (fallback de referencia) ─────────────────────────────────────
+// Las credenciales y el host real vienen de NVS (obtenidos en provisioning).
+// DEV:  puerto 1883 (sin TLS)
+// PROD: puerto 8883 (TLS — MqttManager usa WiFiClientSecure en env:prod)
+#ifdef BUILD_ENV_PROD
+  #define MQTT_PORT_DEFAULT  8883
+#else
+  #define MQTT_PORT_DEFAULT  1883
+#endif
+
+// ─── Logging — control por ambiente ───────────────────────────────────────────
+//
+// LOG_INFO(fmt, ...)    → siempre imprime (nivel operativo normal)
+// LOG_VERBOSE(fmt, ...) → solo en DEV (debug detallado)
+// LOG_SENSITIVE(label, value) → en DEV imprime el valor; en PROD imprime [REDACTED]
+//
+// Usar LOG_SENSITIVE para: passwords, secrets, tokens, claim codes, mac addresses.
+// Usar LOG_INFO para: estados, errores, versiones, IDs no sensibles.
+//
+#define LOG_INFO(fmt, ...)     Serial.printf(fmt, ##__VA_ARGS__)
+
+#ifdef BUILD_ENV_PROD
+  #define LOG_VERBOSE(fmt, ...)         /* omitido en prod */
+  #define LOG_SENSITIVE(label, value)   Serial.printf("[REDACTED] %s\n", label)
+  // setInsecure() en TLS nunca debe usarse en producción.
+  // Si el código intenta usarlo bajo BUILD_ENV_PROD, falla en compile.
+  #define TLS_SET_INSECURE_FORBIDDEN \
+    static_assert(false, "tlsClient.setInsecure() no permitido en builds de produccion — usa setCACert()")
+#else
+  #define LOG_VERBOSE(fmt, ...)         Serial.printf(fmt, ##__VA_ARGS__)
+  #define LOG_SENSITIVE(label, value)   Serial.printf("  [%s]: %s\n", label, (value))
+  #define TLS_SET_INSECURE_FORBIDDEN    /* permitido en dev — solo para pruebas locales */
+#endif
+
+// ─── Certificados TLS ──────────────────────────────────────────────────────────
+//
+// Certificado de la CA raíz que firma el certificado del backend (PROVISION_URL)
+// y del broker MQTT. Si usan la misma CA (recomendado), basta un solo cert aquí.
+//
+// Cómo obtenerlo:
+//   openssl s_client -connect api.tudominio.com:443 -showcerts 2>/dev/null | \
+//     openssl x509 -outform PEM > ca_cert.pem
+//
+// Pegar el contenido del .pem entre las comillas triple de abajo.
+// En DEV con cert autofirmado, también pegar aquí el cert autofirmado.
+// En DEV, si se quiere saltar la verificación temporalmente, dejar vacío
+// y habilitar TLS_DEV_SKIP_VERIFY en el env:dev. NUNCA en env:prod.
+//
+static constexpr const char* TLS_CA_CERT = R"(
+-----BEGIN CERTIFICATE-----
+REEMPLAZAR_CON_CERTIFICADO_REAL_DE_LA_CA
+-----END CERTIFICATE-----
+)";
+
+// Solo en DEV: permite TLS sin verificar el certificado del servidor.
+// Nunca se compila en env:prod (ver macro TLS_SET_INSECURE_FORBIDDEN en config.h).
+// Cambiar a false cuando tengas el certificado real configurado en TLS_CA_CERT.
+#ifdef BUILD_ENV_DEV
+  #define TLS_DEV_SKIP_VERIFY  true
+#endif
 
 // ─── I2C ───────────────────────────────────────────────────────────────────────
+// ESP32 clásico: GPIO 21/22. ESP32-S3 DevKitC-1: GPIO 8/9 (pines válidos en el chip).
+#if CONFIG_IDF_TARGET_ESP32S3
+#define I2C_SDA         8
+#define I2C_SCL         9
+#else
 #define I2C_SDA         21
 #define I2C_SCL         22
+#endif
 
 // ─── ADS1115 — Sensor de temperatura (Pt100 via 4-20 mA, 0-150 °C) ────────────
 // Rango: 4 mA = 0 °C · 20 mA = 150 °C
 // Resistencia de carga recomendada: 100 Ω → 0.4 V … 2.0 V (dentro de ±2.048 V)
 #define ADS_I2C_ADDR    0x48
-#define ADS_CHANNEL     0         // A0 single-ended
-#define SHUNT_OHMS      100.0f    // Ω — ajustar según resistor de carga real
-#define TEMP_RANGE_MIN  0.0f      // °C a 4 mA
-#define TEMP_RANGE_MAX  150.0f    // °C a 20 mA
-#define CURRENT_MIN_A   0.004f    // 4 mA
-#define CURRENT_MAX_A   0.020f    // 20 mA
+#define ADS_CHANNEL     0
+#define SHUNT_OHMS      100.0f
+#define TEMP_RANGE_MIN  0.0f
+#define TEMP_RANGE_MAX  150.0f
+#define CURRENT_MIN_A   0.004f
+#define CURRENT_MAX_A   0.020f
 
 // ─── Atlas Scientific EZO-pH (I2C) ─────────────────────────────────────────────
-// ADS1115 = 0x48 · EZO-pH = 0x63 → sin conflicto de dirección
 #define PH_I2C_ADDR     0x63
-#define PH_READ_DELAY   900       // ms que requiere Atlas tras enviar comando "R"
+#define PH_READ_DELAY   900
 
 // ─── Actuadores ────────────────────────────────────────────────────────────────
-#define HEATER_PIN      26        // Salida digital → SSR calentador
-#define PUMP_STEP_PIN   25        // Pulso → bomba dosificadora peristáltica
-#define PUMP_PULSE_MS   50        // Duración del pulso (ms)
-#define PUMP_ML_PER_STEP  0.125f  // Calibración inicial: mL por pulso
+// Waveshare ESP32-S3-Relay-6CH: CH1=GPIO1, CH2=GPIO2, … activo-HIGH.
+// Módulo externo cableado a DevKit: redefine HEATER_PIN/PUMP_STEP_PIN (p.ej. 12/13).
+#if CONFIG_IDF_TARGET_ESP32S3
+#ifndef HEATER_PIN
+#define HEATER_PIN        1
+#endif
+#ifndef PUMP_STEP_PIN
+#define PUMP_STEP_PIN     2
+#endif
+#else
+#ifndef HEATER_PIN
+#define HEATER_PIN        26
+#endif
+#ifndef PUMP_STEP_PIN
+#define PUMP_STEP_PIN     25
+#endif
+#endif
+#define PUMP_PULSE_MS     50
+#define PUMP_ML_PER_STEP  0.125f
+/// Waveshare Relay-6CH: HIGH enciende. Módulos opto “Arduino”: suele ser LOW.
+#ifndef RELAYS_ACTIVE_LOW_DEFAULT
+#define RELAYS_ACTIVE_LOW_DEFAULT  false
+#endif
 
 // ─── Parámetros de proceso — valores por defecto ──────────────────────────────
-// El comando START puede sobreescribir todos estos valores en runtime.
 #define DEFAULT_TARGET_TEMP_C          55.0f
 #define DEFAULT_PH_MIN                 4.5f
 #define DEFAULT_PH_MAX                 5.5f
@@ -54,12 +165,11 @@
 #define DEFAULT_INACTIVATION_TEMP_C    85.0f
 #define DEFAULT_INACTIVATION_MIN       15
 
-// Tiempo mínimo en STABILIZE antes de pasar a REACTION (ms)
-#define STABILIZE_DURATION_MS  (5UL * 60 * 1000)   // 5 min
+#define STABILIZE_DURATION_MS  (5UL * 60 * 1000)
 
 // ─── Seguridad ─────────────────────────────────────────────────────────────────
-#define SAFETY_TEMP_MAX_C      95.0f  // Temperatura máxima absoluta → parada de emergencia
-#define PUMP_MAX_PULSES_HOUR   20     // Máximo de pulsos/hora antes de alarma PH_DOSE_LIMIT
+#define SAFETY_TEMP_MAX_C      95.0f
+#define PUMP_MAX_PULSES_HOUR   20
 
 // ─── Telemetría ────────────────────────────────────────────────────────────────
-#define TELEMETRY_INTERVAL_MS  10000UL  // 10 segundos entre lecturas
+#define TELEMETRY_INTERVAL_MS  10000UL

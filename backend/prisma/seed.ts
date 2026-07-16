@@ -3,7 +3,7 @@ if (!process.env.DATABASE_URL) {
   process.exit(1);
 }
 
-import { PrismaClient, Role, UserStatus, LotStatus, ReactorState, type Prisma } from '@prisma/client';
+import { PrismaClient, Role, UserStatus, LotStatus, ReactorState, DeviceStatus, OperationalAlertType, OperationalAlertSeverity, type Prisma } from '@prisma/client';
 import * as argon2 from 'argon2';
 
 const prisma = new PrismaClient();
@@ -15,6 +15,7 @@ const ADMIN_PASSWORD = 'Admin123!';
 const OPERATOR_EMAIL = 'operator@example.com';
 const OPERATOR_PASSWORD = 'Operator123!';
 const DEVICE_ID = 'reactor-001';
+const DEVICE_MAC = 'F4:12:FA:4A:78:D8';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -74,6 +75,58 @@ async function main() {
       });
       created.push(email);
     }
+  }
+
+  // 1.5 Dispositivo Principal
+  let device = await prisma.device.findUnique({ where: { deviceId: DEVICE_ID } });
+  if (!device) {
+    device = await prisma.device.create({
+      data: {
+        deviceId: DEVICE_ID,
+        label: 'Reactor Demo Principal',
+        macAddress: DEVICE_MAC,
+        chipId: 'ESP32-S3',
+        status: DeviceStatus.ONLINE,
+        isAllowed: true,
+        ipAddress: '192.168.1.100',
+        firmwareVersion: '1.2.0',
+        freeHeapBytes: 154320,
+        uptimeSeconds: 86450,
+        lastSeenAt: new Date(),
+        config: {
+          create: {
+            telemetryIntervalMs: 10000,
+            safetyTempMaxC: 95.0,
+            pumpMaxPulsesHour: 20,
+          },
+        },
+      },
+    });
+    created.push(`dispositivo: ${device.deviceId}`);
+  } else if (device.macAddress !== DEVICE_MAC) {
+    device = await prisma.device.update({
+      where: { deviceId: DEVICE_ID },
+      data: { macAddress: DEVICE_MAC },
+    });
+    created.push(`dispositivo: ${device.deviceId} (MAC actualizada a ${DEVICE_MAC})`);
+  }
+
+  // 1.6 Alerta Operacional Demo
+  const existingOpAlert = await prisma.operationalAlert.findFirst({
+    where: { entityId: 'unauthorized-002' }
+  });
+  if (!existingOpAlert) {
+    await prisma.operationalAlert.create({
+      data: {
+        type: OperationalAlertType.DEVICE_UNAUTHORIZED,
+        severity: OperationalAlertSeverity.MEDIUM,
+        message: 'Intento de conexión de dispositivo no autorizado',
+        entity: 'Device',
+        entityId: 'unauthorized-002',
+        occurrences: 5,
+      }
+    });
+    created.push('alerta operacional: unauthorized-002');
   }
 
   // 2. Recetas demo (idempotentes por nombre)

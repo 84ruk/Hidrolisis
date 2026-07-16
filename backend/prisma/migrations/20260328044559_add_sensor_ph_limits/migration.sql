@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "device_configs" ADD COLUMN     "sensor_ph_max" DOUBLE PRECISION NOT NULL DEFAULT 14.0,
+ADD COLUMN     "sensor_ph_min" DOUBLE PRECISION NOT NULL DEFAULT 0.0;

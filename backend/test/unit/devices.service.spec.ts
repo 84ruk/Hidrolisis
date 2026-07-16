@@ -1,12 +1,17 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { DeviceStatus } from '@prisma/client';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DevicesService } from '../../src/devices/devices.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { MqttService } from '../../src/mqtt/mqtt.service';
-import { MQTT_EVENTS } from '../../src/mqtt/mqtt.types';
+import { MQTT_EVENTS, CredentialsAckPayload, OtaStatusPayload } from '../../src/mqtt/mqtt.types';
 import { AuditService } from '../../src/audit/audit.service';
 import { ConfigService } from '@nestjs/config';
+import { AlertsService } from '../../src/alerts/alerts.service';
+import { EmqxApiService } from '../../src/emqx/emqx-api.service';
+import { MosquittoLocalService } from '../../src/mqtt/mosquitto-local.service';
+import { ReactorGateway } from '../../src/reactor/reactor.gateway';
 
 // ── Factories de datos ──────────────────────────────────────────────────────
 
@@ -30,9 +35,20 @@ function makeDevice(overrides: Partial<Record<string, unknown>> = {}) {
     configVersion: null,
     configPushedAt: null,
     configAckedAt: null,
+    pendingConfigVersion: null,
+    pendingConfigPushedAt: null,
+    pendingConfigHash: null,
+    pendingConfigRetryCount: 0,
     isAllowed: false,
     deviceSecret: null,
+    deviceSecretUpdatedAt: null,
+    provisioningCodeExpiresAt: null,
+    provisioningBoundMac: null,
+    provisioningCodeHash: null,
     assignedFirmwareId: null,
+    tenantId: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
     config: null,
     ...overrides,
   };
@@ -87,8 +103,30 @@ const mockAudit = {
   log: jest.fn(),
 };
 
+const mockAlerts = {
+  raise: jest.fn(),
+};
+
+const mockEmqx = {
+  syncDeviceUser: jest.fn(),
+  deleteDeviceUser: jest.fn(),
+};
+
+const mockMosquittoLocal = {
+  syncDeviceUser: jest.fn(),
+  deleteDeviceUser: jest.fn(),
+};
+
+const mockGateway = {
+  emitDeviceUpdate: jest.fn(),
+};
+
+const mockEvents = new EventEmitter2();
+
+const configMap: Record<string, unknown> = {};
+
 const mockConfig = {
-  get: jest.fn(),
+  get: jest.fn((key: string) => configMap[key]),
 };
 
 // ── Suite ───────────────────────────────────────────────────────────────────
@@ -98,6 +136,7 @@ describe('DevicesService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    configMap.REQUIRE_CONFIG_HASH_ACK = false;
     mockPrisma.$transaction.mockImplementation(async (ops: Array<Promise<unknown>>) => {
       return Promise.all(ops);
     });
@@ -105,10 +144,15 @@ describe('DevicesService', () => {
     const module = await Test.createTestingModule({
       providers: [
         DevicesService,
-        { provide: PrismaService, useValue: mockPrisma },
-        { provide: MqttService, useValue: mockMqtt },
-        { provide: AuditService, useValue: mockAudit },
-        { provide: ConfigService, useValue: mockConfig },
+        { provide: PrismaService,         useValue: mockPrisma },
+        { provide: MqttService,            useValue: mockMqtt },
+        { provide: EventEmitter2,          useValue: mockEvents },
+        { provide: AuditService,           useValue: mockAudit },
+        { provide: ConfigService,          useValue: mockConfig },
+        { provide: AlertsService,          useValue: mockAlerts },
+        { provide: EmqxApiService,         useValue: mockEmqx },
+        { provide: MosquittoLocalService,  useValue: mockMosquittoLocal },
+        { provide: ReactorGateway,         useValue: mockGateway },
       ],
     }).compile();
 
@@ -118,8 +162,9 @@ describe('DevicesService', () => {
   // ── onHeartbeat ────────────────────────────────────────────────────────────
 
   describe('onHeartbeat', () => {
-    it('registra un device nuevo con isAllowed=false', async () => {
+    it('registra un device nuevo con isAllowed=false y emite registration', async () => {
       const now = new Date();
+      mockPrisma.device.findUnique.mockResolvedValue(null);
       mockPrisma.device.findFirst.mockResolvedValue(null);
       mockPrisma.device.upsert.mockResolvedValue({
         ...makeDevice({ firstSeenAt: now, lastSeenAt: now, isAllowed: false }),
@@ -133,13 +178,73 @@ describe('DevicesService', () => {
           create: expect.objectContaining({ isAllowed: false }),
         }),
       );
+      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceId: 'reactor-001' }),
+        'registration',
+      );
       // Device nuevo sin isAllowed → no debe publicar config
       expect(mockMqtt.publish).not.toHaveBeenCalled();
     });
 
-    it('actualiza lastSeenAt en heartbeat de device existente', async () => {
-      const past = new Date(Date.now() - 60_000);
+    it('no emite device:update en heartbeat de solo presencia dentro de 60s', async () => {
+      const past = new Date(Date.now() - 30_000);
       const now = new Date();
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({
+          firstSeenAt: past,
+          lastSeenAt: past,
+          isAllowed: false,
+          freeHeapBytes: 120_000,
+        }),
+        config: null,
+      });
+      mockPrisma.device.findFirst.mockResolvedValue(null);
+      mockPrisma.device.upsert.mockResolvedValue({
+        ...makeDevice({
+          firstSeenAt: past,
+          lastSeenAt: now,
+          isAllowed: false,
+          freeHeapBytes: 119_000,
+        }),
+        config: null,
+      });
+
+      await service.onHeartbeat({ deviceId: 'reactor-001', freeHeapBytes: 119_000 });
+      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledTimes(1);
+
+      mockGateway.emitDeviceUpdate.mockClear();
+      await service.onHeartbeat({ deviceId: 'reactor-001', freeHeapBytes: 118_000 });
+      expect(mockGateway.emitDeviceUpdate).not.toHaveBeenCalled();
+    });
+
+    it('emite status_change cuando el heartbeat recupera ONLINE', async () => {
+      const staleSeen = new Date(Date.now() - 200_000);
+      const now = new Date();
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({ firstSeenAt: staleSeen, lastSeenAt: staleSeen, isAllowed: false }),
+        config: null,
+      });
+      mockPrisma.device.findFirst.mockResolvedValue(null);
+      mockPrisma.device.upsert.mockResolvedValue({
+        ...makeDevice({ firstSeenAt: staleSeen, lastSeenAt: now, isAllowed: false }),
+        config: null,
+      });
+
+      await service.onHeartbeat({ deviceId: 'reactor-001' });
+
+      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceId: 'reactor-001', status: DeviceStatus.ONLINE }),
+        'status_change',
+      );
+    });
+
+    it('actualiza lastSeenAt en heartbeat de device existente', async () => {
+      const past = new Date(Date.now() - 120_000);
+      const now = new Date();
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({ firstSeenAt: past, lastSeenAt: past, isAllowed: false }),
+        config: null,
+      });
       mockPrisma.device.findFirst.mockResolvedValue(null);
       mockPrisma.device.upsert.mockResolvedValue({
         ...makeDevice({ firstSeenAt: past, lastSeenAt: now, isAllowed: false }),
@@ -152,6 +257,10 @@ describe('DevicesService', () => {
     });
 
     it('no hace push de config si device no está aprobado (isAllowed=false)', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({ isAllowed: false }),
+        config: makeConfig({ configVersion: 1 }),
+      });
       mockPrisma.device.findFirst.mockResolvedValue(null);
       const past = new Date(Date.now() - 120_000);
       mockPrisma.device.upsert.mockResolvedValue({
@@ -166,6 +275,10 @@ describe('DevicesService', () => {
 
     it('hace re-push de config si versión del device difiere de la BD', async () => {
       const past = new Date(Date.now() - 120_000);
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({ isAllowed: true, firstSeenAt: past, lastSeenAt: past }),
+        config: makeConfig({ configVersion: 3 }),
+      });
       mockPrisma.device.findFirst.mockResolvedValue(null);
       mockPrisma.device.upsert.mockResolvedValue({
         ...makeDevice({ isAllowed: true, firstSeenAt: past, lastSeenAt: past }),
@@ -185,6 +298,10 @@ describe('DevicesService', () => {
 
     it('no hace push si las versiones de config coinciden', async () => {
       const past = new Date(Date.now() - 120_000);
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({ isAllowed: true, firstSeenAt: past, lastSeenAt: past }),
+        config: makeConfig({ configVersion: 2 }),
+      });
       mockPrisma.device.findFirst.mockResolvedValue(null);
       mockPrisma.device.upsert.mockResolvedValue({
         ...makeDevice({ isAllowed: true, firstSeenAt: past, lastSeenAt: past }),
@@ -198,6 +315,10 @@ describe('DevicesService', () => {
 
     it('registra warning si MAC address está en conflicto con otro deviceId', async () => {
       mockPrisma.device.findFirst.mockResolvedValue({ deviceId: 'otro-device' });
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({ isAllowed: false }),
+        config: null,
+      });
       const past = new Date(Date.now() - 120_000);
       mockPrisma.device.upsert.mockResolvedValue({
         ...makeDevice({ firstSeenAt: past, lastSeenAt: past, isAllowed: false }),
@@ -261,6 +382,188 @@ describe('DevicesService', () => {
       });
 
       expect(mockPrisma.device.update).toHaveBeenCalled();
+    });
+
+    it('rechaza ACK sin hash cuando REQUIRE_CONFIG_HASH_ACK=true', async () => {
+      configMap.REQUIRE_CONFIG_HASH_ACK = true;
+      mockPrisma.device.findUnique.mockResolvedValue({ pendingConfigVersion: 2, pendingConfigHash: 'abc' });
+
+      await service.onConfigAck({
+        deviceId: 'reactor-001',
+        status: 'applied',
+        configVersion: 2,
+        timestamp: new Date().toISOString(),
+      });
+
+      expect(mockPrisma.device.update).not.toHaveBeenCalled();
+    });
+
+    it('rechaza ACK con hash distinto cuando REQUIRE_CONFIG_HASH_ACK=true', async () => {
+      configMap.REQUIRE_CONFIG_HASH_ACK = true;
+      mockPrisma.device.findUnique.mockResolvedValue({ pendingConfigVersion: 2, pendingConfigHash: 'abc' });
+
+      await service.onConfigAck({
+        deviceId: 'reactor-001',
+        status: 'applied',
+        configVersion: 2,
+        configHash: 'def',
+        timestamp: new Date().toISOString(),
+      });
+
+      expect(mockPrisma.device.update).not.toHaveBeenCalled();
+    });
+
+    it('acepta ACK con hash correcto cuando REQUIRE_CONFIG_HASH_ACK=true', async () => {
+      configMap.REQUIRE_CONFIG_HASH_ACK = true;
+      mockPrisma.device.findUnique.mockResolvedValue({ pendingConfigVersion: 2, pendingConfigHash: 'abc' });
+      mockPrisma.device.update.mockResolvedValue({});
+
+      await service.onConfigAck({
+        deviceId: 'reactor-001',
+        status: 'applied',
+        configVersion: 2,
+        configHash: 'abc',
+        timestamp: new Date().toISOString(),
+      });
+
+      expect(mockPrisma.device.update).toHaveBeenCalled();
+    });
+  });
+
+  // ── onOtaStatus ────────────────────────────────────────────────────────────
+
+  describe('onOtaStatus', () => {
+    function makeOtaPayload(overrides: Partial<OtaStatusPayload> = {}): OtaStatusPayload {
+      return {
+        deviceId: 'reactor-001',
+        updateId: 'upd-00000000-0000',
+        status: 'downloading',
+        ...overrides,
+      };
+    }
+
+    it('ignora el evento si el device no existe en BD', async () => {
+      mockPrisma.device.findUnique.mockResolvedValueOnce(null);
+
+      await service.onOtaStatus(makeOtaPayload({ status: 'downloading' }));
+
+      expect(mockPrisma.device.update).not.toHaveBeenCalled();
+      expect(mockGateway.emitDeviceUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each(['downloading', 'verifying', 'applying', 'rebooting'])(
+      'status "%s" (en vuelo) → BD status=UPDATING, emit llamado',
+      async (status) => {
+        mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
+        mockPrisma.device.update.mockResolvedValue(
+          makeDevice({ status: DeviceStatus.UPDATING }),
+        );
+
+        await service.onOtaStatus(makeOtaPayload({ status }));
+
+        expect(mockPrisma.device.update).toHaveBeenCalledWith({
+          where: { deviceId: 'reactor-001' },
+          data: { status: DeviceStatus.UPDATING },
+          include: { config: true },
+        });
+        expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({ status: DeviceStatus.UPDATING }),
+          'ota',
+        );
+      },
+    );
+
+    it('success con firmwareVersion → OFFLINE, actualiza campos de firmware, otaFailureCount=0', async () => {
+      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
+      mockPrisma.device.update.mockResolvedValue(
+        makeDevice({ status: DeviceStatus.OFFLINE, appliedFirmwareVersion: '1.2.3', otaFailureCount: 0 }),
+      );
+
+      await service.onOtaStatus(
+        makeOtaPayload({ status: 'success', firmwareVersion: '1.2.3' }),
+      );
+
+      expect(mockPrisma.device.update).toHaveBeenCalledWith({
+        where: { deviceId: 'reactor-001' },
+        data: {
+          status: DeviceStatus.OFFLINE,
+          appliedFirmwareVersion: '1.2.3',
+          lastOtaAt: expect.any(Date),
+          otaFailureCount: 0,
+        },
+        include: { config: true },
+      });
+      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('success sin firmwareVersion → OFFLINE, appliedFirmwareVersion: undefined', async () => {
+      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
+      mockPrisma.device.update.mockResolvedValue(
+        makeDevice({ status: DeviceStatus.OFFLINE, otaFailureCount: 0 }),
+      );
+
+      await service.onOtaStatus(makeOtaPayload({ status: 'success' }));
+
+      expect(mockPrisma.device.update).toHaveBeenCalledWith({
+        where: { deviceId: 'reactor-001' },
+        data: {
+          status: DeviceStatus.OFFLINE,
+          appliedFirmwareVersion: undefined,
+          lastOtaAt: expect.any(Date),
+          otaFailureCount: 0,
+        },
+        include: { config: true },
+      });
+    });
+
+    it('error → OFFLINE, incrementa otaFailureCount', async () => {
+      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
+      mockPrisma.device.update.mockResolvedValue(
+        makeDevice({ status: DeviceStatus.OFFLINE, otaFailureCount: 1 }),
+      );
+
+      await service.onOtaStatus(makeOtaPayload({ status: 'error' }));
+
+      expect(mockPrisma.device.update).toHaveBeenCalledWith({
+        where: { deviceId: 'reactor-001' },
+        data: {
+          status: DeviceStatus.OFFLINE,
+          otaFailureCount: { increment: 1 },
+        },
+        include: { config: true },
+      });
+      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('skipped → OFFLINE, sin campos de firmware ni contador de error', async () => {
+      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
+      mockPrisma.device.update.mockResolvedValue(
+        makeDevice({ status: DeviceStatus.OFFLINE }),
+      );
+
+      await service.onOtaStatus(makeOtaPayload({ status: 'skipped' }));
+
+      expect(mockPrisma.device.update).toHaveBeenCalledWith({
+        where: { deviceId: 'reactor-001' },
+        data: { status: DeviceStatus.OFFLINE },
+        include: { config: true },
+      });
+    });
+
+    it('status en mayúsculas es tratado igual (case-insensitive)', async () => {
+      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
+      mockPrisma.device.update.mockResolvedValue(
+        makeDevice({ status: DeviceStatus.UPDATING }),
+      );
+
+      // El firmware puede enviar "DOWNLOADING" — debe mapearse a UPDATING
+      await service.onOtaStatus(makeOtaPayload({ status: 'DOWNLOADING' }));
+
+      expect(mockPrisma.device.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { status: DeviceStatus.UPDATING },
+        }),
+      );
     });
   });
 
@@ -426,6 +729,79 @@ describe('DevicesService', () => {
     });
   });
 
+  // ── rotateCredentials ───────────────────────────────────────────────────
+
+  describe('rotateCredentials', () => {
+    it('lanza NotFoundException si el device no existe', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(null);
+
+      await expect(service.rotateCredentials('no-existe')).rejects.toThrow(NotFoundException);
+    });
+
+    it('rechaza rotar si el device no está aprobado', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(makeDevice({ isAllowed: false }));
+
+      await expect(service.rotateCredentials('reactor-001')).rejects.toThrow(BadRequestException);
+    });
+
+    it('genera secreto y persiste hash', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(makeDevice({ isAllowed: true }));
+      mockPrisma.device.update.mockResolvedValue({});
+
+      const crypto = require('crypto');
+      jest.spyOn(crypto, 'randomBytes').mockReturnValue(Buffer.from('secret-value'));
+      const argon2 = require('argon2');
+      jest.spyOn(argon2, 'hash').mockResolvedValue('hashed-secret');
+
+      const result = await service.rotateCredentials('reactor-001');
+
+      expect(result.deviceId).toBe('reactor-001');
+      expect(result.secret).toBe(Buffer.from('secret-value').toString('hex'));
+      expect(mockPrisma.device.update).toHaveBeenCalledWith({
+        where: { deviceId: 'reactor-001' },
+        data: expect.objectContaining({
+          deviceSecret: 'hashed-secret',
+          deviceSecretUpdatedAt: expect.any(Date),
+        }),
+      });
+
+      jest.restoreAllMocks();
+    });
+  });
+
+  // ── revokeDevice ───────────────────────────────────────────────────────
+
+  describe('revokeDevice', () => {
+    it('lanza NotFoundException si el device no existe', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(null);
+
+      await expect(service.revokeDevice('no-existe')).rejects.toThrow(NotFoundException);
+    });
+
+    it('revoca acceso y limpia credenciales', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(makeDevice({ isAllowed: true }));
+      mockPrisma.device.update.mockResolvedValue({});
+      mockPrisma.device.findUnique.mockResolvedValueOnce(makeDevice({ isAllowed: true }));
+      mockPrisma.device.findUnique.mockResolvedValueOnce({
+        ...makeDevice({ isAllowed: false }),
+        config: null,
+      });
+
+      const result = await service.revokeDevice('reactor-001');
+
+      expect(mockPrisma.device.update).toHaveBeenCalledWith({
+        where: { deviceId: 'reactor-001' },
+        data: expect.objectContaining({
+          isAllowed: false,
+          deviceSecret: null,
+          pendingConfigVersion: null,
+          pendingConfigPushedAt: null,
+        }),
+      });
+      expect(result.isAllowed).toBe(false);
+    });
+  });
+
   // ── findOne ────────────────────────────────────────────────────────────────
 
   describe('findOne', () => {
@@ -445,6 +821,216 @@ describe('DevicesService', () => {
 
       expect(result.deviceId).toBe('reactor-001');
       expect(result.status).toBe(DeviceStatus.ONLINE);
+    });
+  });
+
+  // ── generateProvisioningCode — MAC binding (F3-B) ────────────────────────
+
+  describe('generateProvisioningCode', () => {
+    beforeEach(() => {
+      delete configMap['provisioning.claimSecret'];
+      jest.restoreAllMocks();
+    });
+
+    it('genera token firmado cuando CLAIM_SECRET está configurado', async () => {
+      configMap['provisioning.claimSecret'] = 'devices-test-claim-secret-32chars';
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: true }),
+      );
+      mockPrisma.device.update.mockResolvedValue(makeDevice({ isAllowed: true }));
+
+      const result = await service.generateProvisioningCode('reactor-001', 'aa:bb:cc:dd:ee:ff');
+
+      expect(result.code).toMatch(/^[A-Z0-9]{8}\.[A-F0-9]{16}$/);
+    });
+
+    it('genera código sin MAC binding si no se pasa boundMac', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: true }),
+      );
+      mockPrisma.device.update.mockResolvedValue(makeDevice({ isAllowed: true }));
+
+      const result = await service.generateProvisioningCode('reactor-001');
+
+      expect(result.code).toMatch(/^[A-Z0-9]+$/);
+      expect(result.boundMac).toBeUndefined();
+      expect(mockPrisma.device.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ provisioningBoundMac: null }),
+        }),
+      );
+    });
+
+    it('guarda boundMac normalizado a mayúsculas', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: true }),
+      );
+      mockPrisma.device.update.mockResolvedValue(makeDevice({ isAllowed: true }));
+
+      const result = await service.generateProvisioningCode('reactor-001', 'aa:bb:cc:dd:ee:ff');
+
+      expect(result.boundMac).toBe('AA:BB:CC:DD:EE:FF');
+      expect(mockPrisma.device.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ provisioningBoundMac: 'AA:BB:CC:DD:EE:FF' }),
+        }),
+      );
+    });
+
+    it('lanza BadRequestException si el device no está aprobado', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: false }),
+      );
+
+      await expect(
+        service.generateProvisioningCode('reactor-001'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('lanza NotFoundException si el device no existe', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.generateProvisioningCode('no-existe'),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  // ── rotateCredentialsWithHandover (F4-B) ──────────────────────────────────
+
+  describe('rotateCredentialsWithHandover', () => {
+    beforeEach(() => {
+      configMap['mqtt.deviceHost'] = 'broker.local';
+      configMap['mqtt.devicePort'] = 1883;
+      configMap['provisioning.credentialRotationTimeoutMs'] = 200; // timeout corto para tests
+    });
+
+    it('publica credenciales al device con QoS 1 y sin retain', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: true }),
+      );
+
+      // Simular ACK del device antes de que llegue el timeout
+      setTimeout(() => {
+        const ack: CredentialsAckPayload = {
+          deviceId:  'reactor-001',
+          rotationId: expect.any(String) as unknown as string,
+          status:    'saved',
+          timestamp: new Date().toISOString(),
+        };
+        // Capturar el rotationId real del publish para emitir el ACK correcto
+      }, 50);
+
+      // Solo verificar que se llama publish (el ACK timing es complejo de simular aquí)
+      const resultPromise = service.rotateCredentialsWithHandover('reactor-001');
+      await resultPromise;
+
+      expect(mockMqtt.publish).toHaveBeenCalledWith(
+        'reactor/reactor-001/credentials',
+        expect.stringContaining('"username":"reactor-001"'),
+        { qos: 1, retain: false },
+      );
+    });
+
+    it('retorna success=false con reason=timeout si no llega ACK', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: true }),
+      );
+
+      const result = await service.rotateCredentialsWithHandover('reactor-001');
+
+      expect(result.success).toBe(false);
+      expect(result.reason).toBe('timeout');
+      // No debe haber tocado EMQX ni BD
+      expect(mockEmqx.syncDeviceUser).not.toHaveBeenCalled();
+      expect(mockPrisma.device.update).not.toHaveBeenCalled();
+    });
+
+    it('actualiza EMQX y BD cuando recibe ACK saved', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: true }),
+      );
+      mockEmqx.syncDeviceUser.mockResolvedValue(undefined);
+      mockMosquittoLocal.syncDeviceUser.mockResolvedValue(undefined);
+      mockPrisma.device.update.mockResolvedValue(makeDevice({ isAllowed: true }));
+
+      // Capturar el rotationId del publish para emitir un ACK válido
+      let capturedRotationId = '';
+      mockMqtt.publish.mockImplementation(
+        (_topic: string, payload: string) => {
+          const parsed = JSON.parse(payload) as { rotationId: string };
+          capturedRotationId = parsed.rotationId;
+          // Emitir ACK tras 30ms
+          setTimeout(() => {
+            mockEvents.emit(MQTT_EVENTS.CREDENTIALS_ACK, {
+              deviceId:   'reactor-001',
+              rotationId: capturedRotationId,
+              status:     'saved',
+              timestamp:  new Date().toISOString(),
+            } satisfies CredentialsAckPayload);
+          }, 30);
+        },
+      );
+
+      const result = await service.rotateCredentialsWithHandover('reactor-001');
+
+      expect(result.success).toBe(true);
+      expect(mockEmqx.syncDeviceUser).toHaveBeenCalledWith(
+        'reactor-001',
+        expect.any(String),
+      );
+      expect(mockPrisma.device.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { deviceId: 'reactor-001' },
+          data: expect.objectContaining({ deviceSecretUpdatedAt: expect.any(Date) }),
+        }),
+      );
+    });
+
+    it('retorna success=false si device envía status=error', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: true }),
+      );
+
+      let capturedRotationId = '';
+      mockMqtt.publish.mockImplementation(
+        (_topic: string, payload: string) => {
+          const parsed = JSON.parse(payload) as { rotationId: string };
+          capturedRotationId = parsed.rotationId;
+          setTimeout(() => {
+            mockEvents.emit(MQTT_EVENTS.CREDENTIALS_ACK, {
+              deviceId:   'reactor-001',
+              rotationId: capturedRotationId,
+              status:     'error',
+              timestamp:  new Date().toISOString(),
+            } satisfies CredentialsAckPayload);
+          }, 30);
+        },
+      );
+
+      const result = await service.rotateCredentialsWithHandover('reactor-001');
+
+      expect(result.success).toBe(false);
+      expect(result.reason).toMatch(/device_error/);
+      expect(mockEmqx.syncDeviceUser).not.toHaveBeenCalled();
+    });
+
+    it('lanza NotFoundException si device no existe', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.rotateCredentialsWithHandover('no-existe'),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('lanza BadRequestException si device no está aprobado', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(
+        makeDevice({ isAllowed: false }),
+      );
+
+      await expect(
+        service.rotateCredentialsWithHandover('reactor-001'),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 });

@@ -1,4 +1,5 @@
-import { IsInt, IsNumber, IsOptional, Max, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsLessThan } from '../../common/validators/is-less-than.validator';
 
 export class UpdateDeviceConfigDto {
   // ── Calibración de hardware ────────────────────────────────────────────────
@@ -21,6 +22,19 @@ export class UpdateDeviceConfigDto {
   @Max(10.0)
   pumpMlPerStep?: number;
 
+  @IsOptional()
+  @IsNumber()
+  @Min(-50)
+  @Max(200)
+  @IsLessThan('tempRangeMax', { message: 'tempRangeMin must be less than tempRangeMax' })
+  tempRangeMin?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(-50)
+  @Max(200)
+  tempRangeMax?: number;
+
   // ── Operación ──────────────────────────────────────────────────────────────
 
   @IsOptional()
@@ -29,9 +43,30 @@ export class UpdateDeviceConfigDto {
   @Max(60_000)
   telemetryIntervalMs?: number;
 
+  /**
+   * REQUIRED — sensores obligatorios (default, prod).
+   * COMMISSIONING — permite proceso sin sensores (banco/demo); por dispositivo.
+   */
+  @IsOptional()
+  @IsString()
+  @IsIn(['REQUIRED', 'COMMISSIONING'])
+  sensorMode?: 'REQUIRED' | 'COMMISSIONING';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(30)
+  precheckTicks?: number;
+
+  /**
+   * true — Waveshare / relés optoacoplados (LOW = ON).
+   * false — SSR típico (HIGH = ON).
+   */
+  @IsOptional()
+  @IsBoolean()
+  relaysActiveLow?: boolean;
+
   // ── Seguridad operacional ──────────────────────────────────────────────────
-  // Nota: el firmware aplica sus propios límites absolutos (safety_limits.h).
-  // Estos son los límites que el operador puede configurar dentro de ese rango.
 
   @IsOptional()
   @IsNumber()
@@ -82,4 +117,19 @@ export class UpdateDeviceConfigDto {
   @Min(1)
   @Max(60)
   defaultInactivationMin?: number;
+
+  // ── Límites de sensores ────────────────────────────────────────────────────
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(14)
+  @IsLessThan('sensorPhMax', { message: 'sensorPhMin must be less than sensorPhMax' })
+  sensorPhMin?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(14)
+  sensorPhMax?: number;
 }

@@ -6,12 +6,21 @@ import { AlarmPayload } from '../../src/mqtt/mqtt.types';
 
 // ── Mocks ───────────────────────────────────────────────────────────────────
 
+const mockActor = { role: 'ADMIN', tenantId: 'tenant-a' } as never;
+
 const mockPrisma = {
   reactorAlarm: {
     create: jest.fn(),
     findUnique: jest.fn(),
     findMany: jest.fn(),
     update: jest.fn(),
+  },
+  device: {
+    findUnique: jest.fn(),
+    findMany: jest.fn(),
+  },
+  reactorLot: {
+    findUnique: jest.fn(),
   },
 };
 
@@ -37,6 +46,8 @@ describe('AlarmService', () => {
     }).compile();
 
     service = module.get(AlarmService);
+    mockPrisma.device.findUnique.mockResolvedValue({ tenantId: 'tenant-a' });
+    mockPrisma.device.findMany.mockResolvedValue([]);
   });
 
   // ── handleAlarm ────────────────────────────────────────────────────────────
@@ -73,7 +84,17 @@ describe('AlarmService', () => {
           lotId: null,
         }),
       });
-      expect(mockGateway.emitAlarm).toHaveBeenCalledWith(alarm);
+      expect(mockGateway.emitAlarm).toHaveBeenCalledWith(alarm, 'tenant-a');
+    });
+
+    it('emite con tenantId null si el device no existe', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(null);
+      const alarm = { id: 'alarm-unknown', deviceId: 'reactor-999' };
+      mockPrisma.reactorAlarm.create.mockResolvedValue(alarm);
+
+      await service.handleAlarm({ deviceId: 'reactor-999', message: 'Error' });
+
+      expect(mockGateway.emitAlarm).toHaveBeenCalledWith(alarm, null);
     });
 
     it('usa type=GENERIC y severity=WARNING si no vienen en el payload', async () => {
@@ -146,14 +167,15 @@ describe('AlarmService', () => {
       expect(result).toEqual(alarms);
     });
 
-    it('filtra por deviceId si se provee', async () => {
+    it('aplica filtro tenant vía deviceId IN', async () => {
+      mockPrisma.device.findMany.mockResolvedValue([{ deviceId: 'reactor-001' }]);
       mockPrisma.reactorAlarm.findMany.mockResolvedValue([]);
 
-      await service.getActive('reactor-001');
+      await service.getActive(undefined, 'tenant-a');
 
       expect(mockPrisma.reactorAlarm.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { resolvedAt: null, deviceId: 'reactor-001' },
+          where: { resolvedAt: null, deviceId: { in: ['reactor-001'] } },
         }),
       );
     });
@@ -173,17 +195,55 @@ describe('AlarmService', () => {
 
   describe('resolve', () => {
     it('setea resolvedAt en la alarma indicada', async () => {
-      const resolved = { id: 'alarm-1', resolvedAt: new Date() };
-      mockPrisma.reactorAlarm.findUnique.mockResolvedValue({ id: 'alarm-1', resolvedAt: null });
+      const resolved = { id: 'alarm-1', resolvedAt: new Date(), deviceId: 'reactor-001' };
+      mockPrisma.reactorAlarm.findUnique.mockResolvedValue({
+        id: 'alarm-1',
+        resolvedAt: null,
+        deviceId: 'reactor-001',
+      });
       mockPrisma.reactorAlarm.update.mockResolvedValue(resolved);
 
-      const result = await service.resolve('alarm-1');
+      const result = await service.resolve('alarm-1', mockActor);
 
       expect(mockPrisma.reactorAlarm.update).toHaveBeenCalledWith({
         where: { id: 'alarm-1' },
         data: { resolvedAt: expect.any(Date) },
       });
       expect(result.resolvedAt).toBeDefined();
+    });
+
+    it('lanza NotFoundException si la alarma no existe', async () => {
+      mockPrisma.reactorAlarm.findUnique.mockResolvedValue(null);
+
+      await expect(service.resolve('no-existe', mockActor)).rejects.toThrow('not found');
+      expect(mockPrisma.reactorAlarm.update).not.toHaveBeenCalled();
+    });
+
+    it('lanza BadRequestException si la alarma ya está resuelta', async () => {
+      mockPrisma.reactorAlarm.findUnique.mockResolvedValue({
+        id: 'alarm-1',
+        resolvedAt: new Date('2025-01-01'),
+        deviceId: 'reactor-001',
+      });
+
+      await expect(service.resolve('alarm-1', mockActor)).rejects.toThrow('already resolved');
+      expect(mockPrisma.reactorAlarm.update).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── handleAlarm — gateway falla ────────────────────────────────────────────
+
+  describe('handleAlarm — fallo de WebSocket', () => {
+    it('persiste la alarma aunque el gateway falle al emitir', async () => {
+      const alarm = { id: 'alarm-gw', deviceId: 'reactor-001', resolvedAt: null, createdAt: new Date() };
+      mockPrisma.reactorAlarm.create.mockResolvedValue(alarm);
+      mockGateway.emitAlarm.mockImplementation(() => { throw new Error('WS socket broken'); });
+
+      await expect(
+        service.handleAlarm({ deviceId: 'reactor-001', message: 'Error' }),
+      ).resolves.not.toThrow();
+
+      expect(mockPrisma.reactorAlarm.create).toHaveBeenCalledTimes(1);
     });
   });
 });

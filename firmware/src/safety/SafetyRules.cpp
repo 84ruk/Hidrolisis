@@ -1,10 +1,15 @@
 #include "SafetyRules.h"
 #include <math.h>
 
+void SafetyRules::setLimits(float safetyTempMaxC, uint16_t pumpMaxPulsesHour) {
+    _safetyTempMaxC = safetyTempMaxC > 0.0f ? safetyTempMaxC : SAFETY_TEMP_MAX_C;
+    _pumpMaxPulsesHour = pumpMaxPulsesHour > 0 ? pumpMaxPulsesHour : PUMP_MAX_PULSES_HOUR;
+}
+
 bool SafetyRules::checkTemp(float tempC, AlarmInfo& out) {
     if (isnan(tempC)) return false;  // sensor fail — manejado por separado en main
 
-    if (tempC > SAFETY_TEMP_MAX_C) {
+    if (tempC > _safetyTempMaxC) {
         _emergencyStop = true;
         out = {
             "TEMP_OVER_LIMIT",
@@ -47,7 +52,7 @@ bool SafetyRules::checkPH(float pH, float pHMin, float pHMax, AlarmInfo& out) {
 bool SafetyRules::checkPumpLimit(uint16_t pulsesPerHour, AlarmInfo& out) {
     if (_pumpLimitAlarmed) return false;  // Alarmar solo una vez por hora
 
-    if (pulsesPerHour >= PUMP_MAX_PULSES_HOUR) {
+    if (pulsesPerHour >= _pumpMaxPulsesHour) {
         _pumpLimitAlarmed = true;
         out = {
             "PH_DOSE_LIMIT",

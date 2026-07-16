@@ -1,12 +1,32 @@
 'use client';
 
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { PageContainer } from '@/components/layout/PageContainer';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui';
 import { useAuth } from '@/hooks/useAuth';
 
 export default function HomePage() {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!loading && user) {
+      router.replace('/dashboard');
+    }
+  }, [user, loading, router]);
+
+  // Si está cargando o tiene sesión (y será redirigido), mostramos un loader
+  if (loading || user) {
+    return (
+      <PageContainer>
+        <div className="flex min-h-[50vh] items-center justify-center">
+          <div className="h-8 w-8 animate-spin rounded-full border-4 border-[var(--primary)] border-r-transparent" />
+        </div>
+      </PageContainer>
+    );
+  }
 
   return (
     <PageContainer>
@@ -16,7 +36,7 @@ export default function HomePage() {
             Bienvenido
           </h1>
           <p className="mt-3 text-lg text-slate-600">
-            Usa el menú para iniciar sesión, registrarte o acceder al dashboard y perfil.
+            Inicia sesión o regístrate para acceder al panel de control y administrar los dispositivos.
           </p>
         </div>
         <Card className="mt-8">
@@ -37,14 +57,6 @@ export default function HomePage() {
             >
               Registrarse
             </Link>
-            {user && (
-              <Link
-                href="/dashboard"
-                className="inline-flex items-center justify-center gap-2 rounded-lg px-6 py-3 text-base font-medium text-slate-600 transition-colors hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)]"
-              >
-                Dashboard
-              </Link>
-            )}
           </CardContent>
         </Card>
       </div>

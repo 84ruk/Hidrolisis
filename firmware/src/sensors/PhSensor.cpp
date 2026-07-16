@@ -2,6 +2,7 @@
 #include "../config.h"
 #include <Wire.h>
 #include <math.h>
+#include <stdint.h>
 
 bool PhSensor::begin() {
     // Verificar presencia del dispositivo en el bus I2C
@@ -25,7 +26,7 @@ float PhSensor::readPH() {
     Wire.requestFrom((uint8_t)PH_I2C_ADDR, (uint8_t)20, (uint8_t)1);
     if (!Wire.available()) return NAN;
 
-    byte status = Wire.read();
+    uint8_t status = (uint8_t)Wire.read();
     if (status != 1) return NAN;  // Cualquier código != 1 es error o dato pendiente
 
     char buf[20];

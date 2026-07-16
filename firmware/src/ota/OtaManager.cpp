@@ -1,0 +1,264 @@
+#include "OtaManager.h"
+#include "../mqtt/MqttManager.h"
+#include "../mqtt/topics.h"
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
+#include <mbedtls/sha256.h>
+
+// ─── Constantes ───────────────────────────────────────────────────────────────
+
+// Tamaño del buffer de descarga. 4 KB es razonable para ESP32 con heap limitado.
+static constexpr size_t OTA_CHUNK_SIZE = 4096;
+
+// Timeout HTTP para la descarga del firmware (ms). 60 s es conservador para
+// firmwares de ~1.9 MB sobre WiFi doméstico.
+static constexpr int OTA_HTTP_TIMEOUT_MS = 60000;
+
+// ─── markBootValid ────────────────────────────────────────────────────────────
+
+void OtaManager::markBootValid() {
+    // Cancela el rollback automático del bootloader.
+    // Es un no-op si BOOTLOADER_APP_ROLLBACK_ENABLE no está habilitado,
+    // por lo que es seguro llamarla siempre.
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    if (err == ESP_OK) {
+        LOG_VERBOSE("[OTA] Firmware marcado como válido (rollback cancelado)\n");
+    } else if (err == ESP_ERR_NOT_SUPPORTED) {
+        LOG_VERBOSE("[OTA] Rollback no habilitado en bootloader — markBootValid es no-op\n");
+    } else {
+        LOG_INFO("[OTA] Advertencia: esp_ota_mark_app_valid_cancel_rollback error: %d\n", err);
+    }
+}
+
+// ─── handleTrigger ────────────────────────────────────────────────────────────
+
+void OtaManager::handleTrigger(const JsonDocument& doc) {
+    const char* updateId   = doc["updateId"]   | "";
+    const char* version    = doc["version"]    | "";
+    const int   versionInt = doc["versionInt"] | 0;
+    const char* url        = doc["url"]        | "";
+    const char* sha256     = doc["sha256"]     | "";
+
+    // ── Validar campos requeridos ─────────────────────────────────────────────
+    if (strlen(updateId) == 0 || strlen(url) == 0 || strlen(sha256) == 0) {
+        LOG_INFO("[OTA] Trigger incompleto (falta updateId, url o sha256) — ignorando\n");
+        return;
+    }
+
+    LOG_INFO("[OTA] Trigger recibido — version: %s versionInt: %d updateId: %.8s...\n",
+             version, versionInt, updateId);
+
+    // ── Anti-downgrade ────────────────────────────────────────────────────────
+    // Rechazar si la versión entrante no supera la actual.
+    // Protege contra intentos de degradar el firmware para explotar vulnerabilidades
+    // ya parcheadas en versiones posteriores.
+    if (versionInt > 0 && versionInt <= FIRMWARE_VERSION_INT) {
+        LOG_INFO("[OTA] Rechazado: versionInt %d no supera la actual %u — anti-downgrade\n",
+                 versionInt, FIRMWARE_VERSION_INT);
+        publishStatus(updateId, "skipped", "Version no superior a la instalada");
+        return;
+    }
+
+    // ── HTTPS obligatorio en producción ───────────────────────────────────────
+    // En env:prod se rechaza cualquier URL que no empiece con "https://".
+    // En env:dev se permite HTTP para facilitar pruebas locales.
+#ifdef BUILD_ENV_PROD
+    if (strncmp(url, "https://", 8) != 0) {
+        LOG_INFO("[OTA] Rechazado: URL de OTA debe usar HTTPS en producción\n");
+        publishStatus(updateId, "error", "URL de OTA debe usar HTTPS en produccion");
+        return;
+    }
+#endif
+
+    // ── Iniciar descarga ──────────────────────────────────────────────────────
+    publishStatus(updateId, "downloading");
+
+    const bool ok = downloadAndApply(url, sha256, updateId);
+
+    if (!ok) {
+        // downloadAndApply ya publicó el estado de error y abortó Update
+        LOG_INFO("[OTA] Proceso OTA fallido — firmware anterior intacto\n");
+    }
+    // Si ok=true, downloadAndApply llamó ESP.restart() y no retorna aquí
+}
+
+// ─── downloadAndApply ─────────────────────────────────────────────────────────
+
+bool OtaManager::downloadAndApply(const char* url,
+                                   const char* expectedSha256,
+                                   const char* updateId) {
+    // ── Configurar TLS ────────────────────────────────────────────────────────
+    WiFiClientSecure tlsClient;
+#ifdef BUILD_ENV_PROD
+    tlsClient.setCACert(TLS_CA_CERT);
+    LOG_INFO("[OTA] TLS: verificación de certificado habilitada\n");
+#else
+  #ifdef TLS_DEV_SKIP_VERIFY
+    if (TLS_DEV_SKIP_VERIFY) {
+        tlsClient.setInsecure();
+        LOG_INFO("[OTA] TLS: verificación omitida (DEV)\n");
+    } else {
+        tlsClient.setCACert(TLS_CA_CERT);
+    }
+  #else
+    tlsClient.setCACert(TLS_CA_CERT);
+  #endif
+#endif
+
+    HTTPClient http;
+    http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+
+    if (!http.begin(tlsClient, url)) {
+        LOG_INFO("[OTA] Error: no se pudo inicializar HTTPClient para %s\n", url);
+        publishStatus(updateId, "error", "No se pudo inicializar HTTPClient");
+        return false;
+    }
+
+    const int httpCode = http.GET();
+    if (httpCode != HTTP_CODE_OK) {
+        LOG_INFO("[OTA] Error HTTP: %d\n", httpCode);
+        http.end();
+        publishStatus(updateId, "error", "HTTP error en descarga");
+        return false;
+    }
+
+    const int contentLength = http.getSize();
+    if (contentLength <= 0) {
+        LOG_INFO("[OTA] Error: Content-Length no disponible o inválido (%d)\n", contentLength);
+        http.end();
+        publishStatus(updateId, "error", "Content-Length invalido");
+        return false;
+    }
+
+    LOG_INFO("[OTA] Descargando %d bytes...\n", contentLength);
+
+    // ── Inicializar Update ────────────────────────────────────────────────────
+    if (!Update.begin(contentLength, U_FLASH)) {
+        LOG_INFO("[OTA] Error al iniciar Update: %s\n", Update.errorString());
+        http.end();
+        publishStatus(updateId, "error", Update.errorString());
+        return false;
+    }
+
+    // ── Inicializar SHA256 en streaming ───────────────────────────────────────
+    mbedtls_sha256_context sha256ctx;
+    mbedtls_sha256_init(&sha256ctx);
+    if (mbedtls_sha256_starts_ret(&sha256ctx, 0) != 0) {
+        LOG_INFO("[OTA] Error al inicializar SHA256\n");
+        Update.abort();
+        http.end();
+        mbedtls_sha256_free(&sha256ctx);
+        publishStatus(updateId, "error", "Error al inicializar SHA256");
+        return false;
+    }
+
+    // ── Descargar y escribir en chunks ────────────────────────────────────────
+    WiFiClient* stream = http.getStreamPtr();
+    uint8_t     buf[OTA_CHUNK_SIZE];
+    int         written = 0;
+
+    while (http.connected() && written < contentLength) {
+        const size_t available = stream->available();
+        if (available == 0) {
+            delay(1);
+            continue;
+        }
+
+        const size_t toRead = min(available, sizeof(buf));
+        const int    read   = stream->readBytes(buf, toRead);
+        if (read <= 0) break;
+
+        mbedtls_sha256_update_ret(&sha256ctx, buf, (size_t)read);
+
+        const size_t writ = Update.write(buf, (size_t)read);
+        if (writ != (size_t)read) {
+            LOG_INFO("[OTA] Error de escritura en partición: %s\n", Update.errorString());
+            Update.abort();
+            http.end();
+            mbedtls_sha256_free(&sha256ctx);
+            publishStatus(updateId, "error", Update.errorString());
+            return false;
+        }
+
+        written += read;
+
+        // Log de progreso cada 10%
+        const int pct = (written * 100) / contentLength;
+        static int lastPct = -1;
+        if (pct / 10 > lastPct / 10) {
+            lastPct = pct;
+            LOG_INFO("[OTA] Progreso: %d%%\n", pct);
+        }
+    }
+
+    http.end();
+
+    if (written != contentLength) {
+        LOG_INFO("[OTA] Error: descarga incompleta (%d/%d bytes)\n", written, contentLength);
+        Update.abort();
+        mbedtls_sha256_free(&sha256ctx);
+        publishStatus(updateId, "error", "Descarga incompleta");
+        return false;
+    }
+
+    // ── Verificar SHA256 ──────────────────────────────────────────────────────
+    publishStatus(updateId, "verifying");
+
+    uint8_t hashBytes[32];
+    if (mbedtls_sha256_finish_ret(&sha256ctx, hashBytes) != 0) {
+        LOG_INFO("[OTA] Error al finalizar SHA256\n");
+        Update.abort();
+        mbedtls_sha256_free(&sha256ctx);
+        publishStatus(updateId, "error", "Error al finalizar SHA256");
+        return false;
+    }
+    mbedtls_sha256_free(&sha256ctx);
+
+    // Convertir hash a hex para comparar con el esperado
+    char computedHex[65];
+    for (int i = 0; i < 32; i++) {
+        snprintf(computedHex + i * 2, 3, "%02x", hashBytes[i]);
+    }
+    computedHex[64] = '\0';
+
+    // Comparación case-insensitive (el backend puede entregar en mayúsculas o minúsculas)
+    if (strcasecmp(computedHex, expectedSha256) != 0) {
+        LOG_INFO("[OTA] SHA256 no coincide!\n  esperado:  %s\n  calculado: %s\n",
+                 expectedSha256, computedHex);
+        Update.abort();
+        publishStatus(updateId, "error", "SHA256 no coincide — firmware descartado");
+        return false;
+    }
+
+    LOG_INFO("[OTA] SHA256 verificado OK\n");
+
+    // ── Aplicar update ────────────────────────────────────────────────────────
+    publishStatus(updateId, "applying");
+
+    if (!Update.end(true)) {  // true = marca la nueva partición como boot activo
+        LOG_INFO("[OTA] Error al finalizar Update: %s\n", Update.errorString());
+        publishStatus(updateId, "error", Update.errorString());
+        return false;
+    }
+
+    LOG_INFO("[OTA] Firmware aplicado — reiniciando en 2 s...\n");
+    publishStatus(updateId, "rebooting");
+
+    // Pequeña pausa para que el ACK MQTT llegue al broker antes del reboot
+    delay(2000);
+    ESP.restart();
+
+    // No llega aquí — ESP.restart() no retorna
+    return true;
+}
+
+// ─── publishStatus ────────────────────────────────────────────────────────────
+
+void OtaManager::publishStatus(const char* updateId,
+                                const char* status,
+                                const char* detail) {
+    if (!_mqtt) return;
+    _mqtt->publishOtaStatus(updateId, status, detail);
+}

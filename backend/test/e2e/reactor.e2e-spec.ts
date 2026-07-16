@@ -6,7 +6,7 @@ import { PrismaService } from '../../src/prisma/prisma.service';
 import { MqttService } from '../../src/mqtt/mqtt.service';
 import request from 'supertest';
 import cookieParser from 'cookie-parser';
-import { createUserInDb, loginUser, truncateUsers } from './test-utils';
+import { createUserInDb, createTenantInDb, loginUser, truncateUsers, truncateTenants } from './test-utils';
 import { Role } from '@prisma/client';
 
 // MqttService mockeado: no intenta conectarse al broker en tests
@@ -64,9 +64,11 @@ describe('Reactor (e2e)', () => {
     await prisma.reactorLot.deleteMany({});
     await prisma.reactorRecipe.deleteMany({});
     await truncateUsers(prisma);
+    await truncateTenants(prisma);
 
-    await createUserInDb(prisma, { email: 'admin@test.com', password: 'Admin123!', role: Role.ADMIN });
-    await createUserInDb(prisma, { email: 'operator@test.com', password: 'Operator123!', role: Role.OPERATOR });
+    const tenantId = await createTenantInDb(prisma, { name: 'Reactor Test', slug: 'reactor-test' });
+    await createUserInDb(prisma, { email: 'admin@test.com', password: 'Admin123!', role: Role.ADMIN, tenantId });
+    await createUserInDb(prisma, { email: 'operator@test.com', password: 'Operator123!', role: Role.OPERATOR, tenantId });
     const auth = await loginUser(app.getHttpServer(), 'admin@test.com', 'Admin123!');
     token = auth.accessToken;
     operatorToken = (await loginUser(app.getHttpServer(), 'operator@test.com', 'Operator123!')).accessToken;
@@ -277,9 +279,9 @@ describe('Reactor (e2e)', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
 
-    expect(lots).toHaveLength(1);
-    expect(lots[0]).toHaveProperty('recipe');
-    expect(lots[0].recipe.id).toBe(recipe.id);
+    expect(lots.data).toHaveLength(1);
+    expect(lots.data[0]).toHaveProperty('recipe');
+    expect(lots.data[0].recipe.id).toBe(recipe.id);
   });
 
   // ── Telemetry ─────────────────────────────────────────────
@@ -303,6 +305,44 @@ describe('Reactor (e2e)', () => {
       .expect(200);
 
     expect(Array.isArray(body)).toBe(true);
+  });
+
+  it('PATCH /reactor/alarms/:id/resolve → 200 y resolvedAt seteado', async () => {
+    const alarm = await prisma.reactorAlarm.create({
+      data: { deviceId: 'reactor-001', message: 'Test alarm', type: 'GENERIC', severity: 'WARNING' },
+    });
+
+    const { body } = await request(app.getHttpServer())
+      .patch(`/reactor/alarms/${alarm.id}/resolve`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    expect(body.resolvedAt).toBeDefined();
+    expect(body.id).toBe(alarm.id);
+  });
+
+  it('PATCH /reactor/alarms/:id/resolve con ID inexistente → 404', async () => {
+    await request(app.getHttpServer())
+      .patch('/reactor/alarms/non-existent-id/resolve')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(404);
+  });
+
+  it('PATCH /reactor/alarms/:id/resolve sobre alarma ya resuelta → 400', async () => {
+    const alarm = await prisma.reactorAlarm.create({
+      data: {
+        deviceId: 'reactor-001',
+        message: 'Already resolved',
+        type: 'GENERIC',
+        severity: 'WARNING',
+        resolvedAt: new Date(),
+      },
+    });
+
+    await request(app.getHttpServer())
+      .patch(`/reactor/alarms/${alarm.id}/resolve`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(400);
   });
 
   // ── Command ───────────────────────────────────────────────

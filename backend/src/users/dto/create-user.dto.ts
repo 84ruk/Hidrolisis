@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEmail, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsEnum, IsOptional, IsString, IsStrongPassword, MaxLength } from 'class-validator';
 import { Role, UserStatus } from '@prisma/client';
 
 /**
@@ -11,9 +11,11 @@ export class CreateUserDto {
   @IsEmail()
   email!: string;
 
-  @ApiProperty({ minLength: 8 })
-  @IsString()
-  @MinLength(8, { message: 'password must be at least 8 characters' })
+  @ApiProperty({ description: 'Min 8 chars, 1 uppercase, 1 number, 1 symbol' })
+  @IsStrongPassword(
+    { minLength: 8, minUppercase: 1, minNumbers: 1, minSymbols: 1, minLowercase: 0 },
+    { message: 'password must be at least 8 characters and include 1 uppercase letter, 1 number, and 1 symbol' },
+  )
   password!: string;
 
   @ApiPropertyOptional()

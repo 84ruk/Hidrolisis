@@ -25,6 +25,13 @@ struct RuntimeConfig {
     float    safetyTempMaxC       = SAFETY_TEMP_MAX_C;
     uint16_t pumpMaxPulsesHour    = PUMP_MAX_PULSES_HOUR;
 
+    // ── Política de sensores (SaaS / por dispositivo) ──────────────────────────
+    // 0 = REQUIRED (default), 1 = COMMISSIONING (sin sensores, banco/demo)
+    uint8_t  sensorMode           = 0;
+    uint8_t  precheckTicks        = 3;
+    /// true = Waveshare (LOW enciende). false = SSR activo-HIGH.
+    bool     relaysActiveLow      = RELAYS_ACTIVE_LOW_DEFAULT;
+
     // ── Defaults de receta ────────────────────────────────────────────────────
     float    defaultTargetTempC       = DEFAULT_TARGET_TEMP_C;
     float    defaultPhMin             = DEFAULT_PH_MIN;

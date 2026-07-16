@@ -1,0 +1,76 @@
+Onboarding Provisioning Contract
+
+Estado: congelado para onboarding robusto pre-hardware, Fase 1.
+
+Portal local SoftAP
+
+El portal local muestra la MAC del dispositivo y no solicita deviceId.
+
+Campos del formulario principal:
+
+- wifiSsid: SSID WiFi ingresado por el operador.
+- wifiPassword: password WiFi ingresado por el operador.
+- claimToken: token de provisioning de 8 caracteres alfanumericos.
+
+No existe contrato oficial basado en DEVICE_ID, WIFI_SSID ni WIFI_PASSWORD hardcodeados.
+
+Firmware hacia backend
+
+Endpoint:
+
+POST /provision
+Content-Type: application/json
+
+Request oficial:
+
+{
+  "macAddress": "AA:BB:CC:DD:EE:FF",
+  "claimToken": "ABCD1234"
+}
+
+Response oficial exitosa:
+
+{
+  "deviceId": "reactor-001",
+  "mqttHost": "broker.example.com",
+  "mqttPort": 8883,
+  "mqttUsername": "reactor-001",
+  "mqttPassword": "secret"
+}
+
+El backend resuelve deviceId desde macAddress + claimToken. El portal y el firmware no envian deviceId.
+
+Codigos de error estables
+
+- TOKEN_INVALID: claim token inexistente o ya consumido.
+- TOKEN_EXPIRED: claim token expirado.
+- DEVICE_NOT_AUTHORIZED: dispositivo no aprobado o MAC no autorizada para el claim.
+- BACKEND_UNAVAILABLE: backend o dependencia interna no pudo completar provisioning.
+
+Nota firmware Fase 2: DEVICE_NOT_AUTHORIZED se clasifica temporalmente como claim_invalid para no abrir un estado nuevo en esta fase.
+
+Maquina de estados congelada
+
+- unconfigured: sin WiFi valida ni identidad remota.
+- wifi_saved_pending_claim: WiFi guardada, falta provisioning remoto valido.
+- provision_failed_retryable: WiFi valida, backend inaccesible o error retryable.
+- claim_required: WiFi valida, token invalido/expirado, requiere nuevo token.
+- provisioned: identidad/config remota guardada correctamente.
+
+Limites de Fase 1
+
+Fase 1 congela contrato, nombres, estados, backend flow y pruebas unitarias del contrato.
+
+Addendum 2026-06-25 (sin cambio de contrato HTTP)
+
+- Fase 2 implementada en firmware: persistencia NVS (WiFi + MQTT slots), backoff y politica de reintentos (ver ProvisioningPolicy.h / Provisioning.cpp).
+- Cierre y evidencia en placa: backend/docs/ONBOARDING_CLOSURE.md
+- Dev Mosquitto: tras mosquitto_passwd el broker debe recargar password_file (SIGHUP al PID 1 del contenedor). El backend lo hace via MosquittoLocalService; scripts manuales pueden requerir restart o HUP.
+
+Politica final de errores y reintentos pre-hardware
+
+- Fallo WiFi: borrar solo credenciales WiFi que no conectaron y volver a portal completo.
+- Backend inaccesible o retryable: conservar WiFi, conservar token en memoria durante el intento actual y reintentar con backoff 30s, 60s, 120s hasta maximo 5 min.
+- Jitter: agregar hasta 5s por intento para evitar sincronizacion entre dispositivos.
+- Token invalido o expirado: conservar WiFi, no reintentar automaticamente con el mismo token y requerir nuevo token del operador.
+- Response 200 incompleta, JSON invalido o identidad inconsistente: no guardar credenciales remotas, no marcar provisioned y dejar estado coherente segun WiFi persistida.

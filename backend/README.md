@@ -63,8 +63,24 @@ Abre la UI en el navegador para ver/editar datos.
 | JWT_REFRESH_EXPIRATION | No | 7d   | Caducidad refresh token|
 | PORT        | No        | 3000      | Puerto del servidor    |
 | NODE_ENV    | No        | development | Entorno              |
+| MQTT_BROKER_URL | No    | mqtt://localhost:1883 | Broker MQTT |
+| MQTT_USERNAME / MQTT_PASSWORD | No | — | Credenciales broker |
+| REQUIRE_DEVICE_SECRET | No | false | Bloquea devices sin secret |
+| REQUIRE_CONFIG_HASH_ACK | No | false | Requiere hash en ACK |
+| MAIL_ENABLED | No | false | Habilita envío SMTP |
+| MAIL_HOST / MAIL_PORT | No | — | Servidor SMTP |
+| MAIL_USER / MAIL_PASS | No | — | Autenticación SMTP |
+| MAIL_FROM | No | — | Remitente por defecto |
+| MAIL_FAIL_HARD | No | false | Lanza error si envío falla |
 
 La app no arranca si falla la validación (p. ej. `DATABASE_URL` o `JWT_SECRET` vacíos). Ver `src/config/env.schema.ts`.
+
+## Seguridad de dispositivos (MQTT)
+
+- **Credenciales por dispositivo:** se rotan vía `POST /devices/:deviceId/credentials/rotate` y se aplican al broker con `scripts/add-mqtt-device.sh`.
+- **Revocación:** `POST /devices/:deviceId/revoke` y `scripts/remove-mqtt-device.sh`.
+- **Enforcement:** `REQUIRE_DEVICE_SECRET=true` bloquea telemetría/alarma de devices sin secret.
+- **Integridad de config:** el device debe devolver `configHash` en `.../config/ack` cuando `REQUIRE_CONFIG_HASH_ACK=true`.
 
 ## Scripts
 

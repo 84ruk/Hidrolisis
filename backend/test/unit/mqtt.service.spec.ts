@@ -4,6 +4,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { MqttService } from '../../src/mqtt/mqtt.service';
 import { MQTT_EVENTS } from '../../src/mqtt/mqtt.types';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { AlertsService } from '../../src/alerts/alerts.service';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -34,6 +35,10 @@ const mockPrisma = {
   },
 };
 
+const mockAlerts = {
+  raise: jest.fn(),
+};
+
 /** Mock del cliente MQTT — evita la conexión real al broker. */
 const mockMqttClient = {
   on: jest.fn(),
@@ -56,6 +61,7 @@ describe('MqttService — lógica de handleMessage', () => {
         { provide: ConfigService, useValue: mockConfigService },
         { provide: EventEmitter2, useValue: mockEmitter },
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: AlertsService, useValue: mockAlerts },
       ],
     }).compile();
 
@@ -70,9 +76,9 @@ describe('MqttService — lógica de handleMessage', () => {
     (service as any).extractDeviceId = (service as any).extractDeviceId.bind(service);
     // Limpiar rate limits entre tests
     (service as any).rateLimits = new Map<string, number>();
-    (service as any).deviceAllowCache = new Map<string, { allowed: boolean; checkedAt: number }>();
+    (service as any).deviceAllowCache = new Map<string, { allowed: boolean; hasSecret: boolean; checkedAt: number }>();
 
-    mockPrisma.device.findUnique.mockResolvedValue({ isAllowed: true });
+    mockPrisma.device.findUnique.mockResolvedValue({ isAllowed: true, deviceSecret: 'hash' });
   });
 
   // ── extractDeviceId ────────────────────────────────────────────────────────
@@ -125,7 +131,7 @@ describe('MqttService — lógica de handleMessage', () => {
       );
     });
 
-    it('emite HEARTBEAT para topic reactor/*/heartbeat', async () => {
+    it('emite HEARTBEAT para topic reactor/*/heartbeat cuando el device está permitido', async () => {
       const payload = { deviceId: 'reactor-001', firmwareVersion: '1.2.0' };
 
       await (service as any).handleMessage('reactor/reactor-001/heartbeat', toBuffer(payload));
@@ -134,6 +140,30 @@ describe('MqttService — lógica de handleMessage', () => {
         MQTT_EVENTS.HEARTBEAT,
         expect.objectContaining({ firmwareVersion: '1.2.0' }),
       );
+    });
+
+    it('ignora heartbeat de device desconocido (no auto-registro)', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue(null);
+
+      await (service as any).handleMessage(
+        'reactor/intruso-001/heartbeat',
+        toBuffer({ deviceId: 'intruso-001' }),
+      );
+
+      expect(mockEmitter.emit).not.toHaveBeenCalled();
+      expect(mockAlerts.raise).not.toHaveBeenCalled();
+    });
+
+    it('ignora heartbeat de device no permitido sin alerta operativa', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue({ isAllowed: false, deviceSecret: 'hash' });
+
+      await (service as any).handleMessage(
+        'reactor/reactor-001/heartbeat',
+        toBuffer({ deviceId: 'reactor-001' }),
+      );
+
+      expect(mockEmitter.emit).not.toHaveBeenCalled();
+      expect(mockAlerts.raise).not.toHaveBeenCalled();
     });
 
     it('emite CONFIG_ACK para topic reactor/*/config/ack', async () => {

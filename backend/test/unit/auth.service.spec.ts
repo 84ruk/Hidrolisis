@@ -174,6 +174,90 @@ describe('AuthService', () => {
     });
   });
 
+  describe('changePassword', () => {
+    const userId = 'user-change-1';
+    const baseUser = {
+      id: userId,
+      email: 'u@test.com',
+      role: 'USER',
+      status: UserStatus.ACTIVE,
+      passwordHash: 'current-hash',
+      refreshTokenHash: 'old-refresh-hash',
+    };
+
+    it('lanza UnauthorizedException si el usuario no existe', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(null);
+      await expect(
+        service.changePassword(userId, 'Current1!', 'New1!Abc#'),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('lanza UnauthorizedException si la contraseña actual es incorrecta', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(baseUser);
+      const argon2 = require('argon2');
+      jest.spyOn(argon2, 'verify').mockResolvedValue(false);
+
+      await expect(
+        service.changePassword(userId, 'WrongPass1!', 'New1!Abc#'),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('lanza BadRequestException si la nueva contraseña es igual a la actual', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(baseUser);
+      const argon2 = require('argon2');
+      jest.spyOn(argon2, 'verify').mockResolvedValue(true);
+
+      await expect(
+        service.changePassword(userId, 'Same1!Pass', 'Same1!Pass'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('lanza ForbiddenException si la cuenta no está ACTIVE', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        status: UserStatus.SUSPENDED,
+      });
+
+      await expect(
+        service.changePassword(userId, 'Current1!', 'New1!Abc#'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('actualiza passwordHash e invalida refreshTokenHash en una sola operación', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(baseUser);
+      mockPrisma.user.update.mockResolvedValue({ ...baseUser, passwordHash: 'new-hash', refreshTokenHash: null });
+
+      const argon2 = require('argon2');
+      jest.spyOn(argon2, 'verify').mockResolvedValue(true);
+      jest.spyOn(argon2, 'hash').mockResolvedValue('new-hash');
+
+      await service.changePassword(userId, 'Current1!', 'New1!Abc#');
+
+      expect(mockPrisma.user.update).toHaveBeenCalledWith({
+        where: { id: userId },
+        data: {
+          passwordHash: 'new-hash',
+          refreshTokenHash: null,
+        },
+      });
+    });
+
+    it('registra evento de auditoría auth.password_changed', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(baseUser);
+      mockPrisma.user.update.mockResolvedValue({});
+
+      const argon2 = require('argon2');
+      jest.spyOn(argon2, 'verify').mockResolvedValue(true);
+      jest.spyOn(argon2, 'hash').mockResolvedValue('new-hash');
+
+      await service.changePassword(userId, 'Current1!', 'New1!Abc#');
+
+      expect(mockAuditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'auth.password_changed' }),
+      );
+    });
+  });
+
   describe('resetPassword', () => {
     it('lanza BadRequest si token malformado', async () => {
       await expect(

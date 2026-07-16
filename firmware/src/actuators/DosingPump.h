@@ -3,38 +3,33 @@
 #include "../config.h"
 
 /**
- * Bomba dosificadora peristáltica — control por pulsos digitales.
- *
- * Cada pulso dispensa mlPerStep mL de ácido/base.
- * La calibración puede actualizarse en runtime vía comando MQTT CALIBRATE_PUMP.
- *
- * Seguimiento de pulsos/hora para disparar la alarma PH_DOSE_LIMIT.
+ * Bomba dosificadora — pulsos digitales.
+ * Polaridad igual que Heater (active-LOW por defecto para Waveshare).
  */
 class DosingPump {
 public:
     explicit DosingPump(uint8_t stepPin) : _pin(stepPin) {}
 
     void begin();
-
-    // Dispensa un paso (mlPerStep mL)
     void pulse();
-
-    // Actualiza la calibración: mL reales dispensados por pulso
     void calibrate(float mlPerStep) { _mlPerStep = mlPerStep; }
-
     float mlPerStep() const { return _mlPerStep; }
 
-    // Flag que indica si la bomba actuó en el ciclo de telemetría actual
     bool isActive() const   { return _activeThisCycle; }
     void resetCycleFlag()   { _activeThisCycle = false; }
 
-    // Retorna pulsos en la última hora (ventana deslizante simple)
     uint16_t pulsesThisHour();
+
+    void setActiveLow(bool activeLow);
 
 private:
     uint8_t       _pin;
-    float         _mlPerStep     = PUMP_ML_PER_STEP;
+    float         _mlPerStep       = PUMP_ML_PER_STEP;
     bool          _activeThisCycle = false;
-    uint16_t      _pulseCount    = 0;
-    unsigned long _hourStart     = 0;
+    bool          _activeLow       = RELAYS_ACTIVE_LOW_DEFAULT;
+    uint16_t      _pulseCount      = 0;
+    unsigned long _hourStart       = 0;
+
+    void writeIdle();
+    void writeActive();
 };

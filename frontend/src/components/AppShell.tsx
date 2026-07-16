@@ -13,7 +13,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <AuthProvider>
       <ToastProvider>
         <Navbar />
-        <main className="container mx-auto max-w-4xl px-4 py-8">{children}</main>
+        <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">{children}</main>
       </ToastProvider>
     </AuthProvider>
   );

@@ -1,3 +1,4 @@
+import { SkipThrottle } from '@nestjs/throttler';
 import {
   Body,
   Controller,
@@ -34,6 +35,7 @@ import { UserResponse, UsersService } from './users.service';
  */
 @ApiTags('users')
 @ApiBearerAuth()
+@SkipThrottle({ auth: true })
 @Controller('users')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN, Role.SUPERADMIN)

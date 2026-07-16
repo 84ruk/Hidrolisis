@@ -47,19 +47,25 @@ topic read reactor/+/alarm
 topic read reactor/+/event
 topic read reactor/+/heartbeat
 topic read reactor/+/config/ack
+topic read reactor/+/credentials/ack
+topic read reactor/+/ota/status
 topic write reactor/+/command
 topic write reactor/+/config
-topic write reactor/+/ota/#
+topic write reactor/+/credentials
+topic write reactor/+/ota/trigger
 
 # Dispositivos — acceso limitado a sus propios topics por username (%u = deviceId)
 pattern read reactor/%u/command
 pattern read reactor/%u/config
-pattern read reactor/%u/ota/#
+pattern read reactor/%u/credentials
+pattern read reactor/%u/ota/trigger
 pattern write reactor/%u/telemetry
 pattern write reactor/%u/alarm
 pattern write reactor/%u/event
 pattern write reactor/%u/heartbeat
 pattern write reactor/%u/config/ack
+pattern write reactor/%u/credentials/ack
+pattern write reactor/%u/ota/status
 EOF
 
 # Agregar dispositivos adicionales

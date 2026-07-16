@@ -71,13 +71,36 @@ export interface ConfigAckPayload {
 // Eventos internos (EventEmitter2)
 // ──────────────────────────────────────────────────────────────────────────────
 
+/** Publicado por el ESP32 tras guardar nuevas credenciales recibidas vía MQTT (F4-B). */
+export interface CredentialsAckPayload {
+  deviceId: string;
+  rotationId: string;
+  /** saved | error */
+  status: 'saved' | 'error';
+  firmwareVersion?: string;
+  timestamp: string;
+}
+
+/** Publicado por el ESP32 durante el proceso OTA (F6-A). */
+export interface OtaStatusPayload {
+  deviceId: string;
+  updateId: string;
+  /** downloading | verifying | applying | rebooting | error | skipped */
+  status: string;
+  firmwareVersion?: string;
+  detail?: string;
+  timestamp?: string;
+}
+
 export const MQTT_EVENTS = {
   // Proceso
-  TELEMETRY:  'mqtt.telemetry',
-  ALARM:      'mqtt.alarm',
-  EVENT:      'mqtt.event',
+  TELEMETRY:       'mqtt.telemetry',
+  ALARM:           'mqtt.alarm',
+  EVENT:           'mqtt.event',
   // Gestión de dispositivos
-  HEARTBEAT:  'mqtt.heartbeat',
-  CONFIG_ACK: 'mqtt.config.ack',
-  OTA_STATUS: 'mqtt.ota.status',
+  HEARTBEAT:       'mqtt.heartbeat',
+  CONFIG_ACK:      'mqtt.config.ack',
+  OTA_STATUS:      'mqtt.ota.status',
+  // Rotación de credenciales (F4-B)
+  CREDENTIALS_ACK: 'mqtt.credentials.ack',
 } as const;

@@ -1,13 +1,21 @@
+import { SkipThrottle } from '@nestjs/throttler';
 import {
   Body, Controller, Get, Param, Patch, Post, Query, UseGuards, Req,
 } from '@nestjs/common';
 import type { Request } from 'express';
 
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { TenantGuard } from '../../common/guards/tenant.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
+import { resolveTenantFilter } from '../../common/utils/tenant.utils';
+import {
+  assertTenantAccessToDevice,
+  resolveReactorTenantFilter,
+} from '../../common/utils/reactor-tenant.utils';
+import { PrismaService } from '../../prisma/prisma.service';
 import { LotService } from '../services/lot.service';
 import { TelemetryService } from '../services/telemetry.service';
 import { AlarmService } from '../services/alarm.service';
@@ -17,11 +25,12 @@ import { AuditService } from '../../audit/audit.service';
 import { getRequestMetadata } from '../../audit/audit.utils';
 import type { UserResponse } from '../../users/users.service';
 import {
-  CreateLotDto, CreateRecipeDto, SendCommandDto,
+  CreateLotDto, CreateRecipeDto, LotQueryDto, SendCommandDto,
   TelemetryQueryDto, UpdateLotStatusDto, UpdateRecipeDto,
 } from '../dto/reactor.dto';
 
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, TenantGuard, RolesGuard)
+@SkipThrottle({ auth: true })
 @Controller('reactor')
 export class ReactorController {
   constructor(
@@ -31,6 +40,7 @@ export class ReactorController {
     private readonly mqtt: MqttService,
     private readonly config: ConfigService,
     private readonly audit: AuditService,
+    private readonly prisma: PrismaService,
   ) {}
 
   // ── Recipes ──────────────────────────────────────────────
@@ -42,7 +52,7 @@ export class ReactorController {
     @CurrentUser() actor: UserResponse,
     @Req() req: Request,
   ) {
-    const recipe = await this.lots.createRecipe(dto);
+    const recipe = await this.lots.createRecipe(dto, resolveTenantFilter(actor));
     const { ipAddress, userAgent } = getRequestMetadata(req);
     await this.audit.log({
       actor,
@@ -58,14 +68,14 @@ export class ReactorController {
 
   @Get('recipes')
   @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
-  findRecipes() {
-    return this.lots.findAllRecipes();
+  findRecipes(@CurrentUser() actor: UserResponse) {
+    return this.lots.findAllRecipes(resolveTenantFilter(actor));
   }
 
   @Get('recipes/:id')
   @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
-  findOneRecipe(@Param('id') id: string) {
-    return this.lots.findOneRecipe(id);
+  findOneRecipe(@Param('id') id: string, @CurrentUser() actor: UserResponse) {
+    return this.lots.findOneRecipe(id, resolveTenantFilter(actor));
   }
 
   @Patch('recipes/:id')
@@ -76,7 +86,7 @@ export class ReactorController {
     @CurrentUser() actor: UserResponse,
     @Req() req: Request,
   ) {
-    const recipe = await this.lots.updateRecipe(id, dto);
+    const recipe = await this.lots.updateRecipe(id, dto, resolveTenantFilter(actor));
     const { ipAddress, userAgent } = getRequestMetadata(req);
     await this.audit.log({
       actor,
@@ -92,8 +102,8 @@ export class ReactorController {
 
   @Get('recipes/:id/history')
   @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
-  recipeHistory(@Param('id') id: string) {
-    return this.lots.findRecipeHistory(id);
+  recipeHistory(@Param('id') id: string, @CurrentUser() actor: UserResponse) {
+    return this.lots.findRecipeHistory(id, resolveReactorTenantFilter(actor));
   }
 
   // ── Lots ─────────────────────────────────────────────────
@@ -105,7 +115,7 @@ export class ReactorController {
     @CurrentUser() actor: UserResponse,
     @Req() req: Request,
   ) {
-    const lot = await this.lots.createLot(dto);
+    const lot = await this.lots.createLot(dto, resolveTenantFilter(actor));
     const { ipAddress, userAgent } = getRequestMetadata(req);
     await this.audit.log({
       actor,
@@ -119,16 +129,22 @@ export class ReactorController {
     return lot;
   }
 
+  @Get('stats')
+  @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
+  getStats(@CurrentUser() actor: UserResponse) {
+    return this.lots.getStats(resolveTenantFilter(actor));
+  }
+
   @Get('lots')
   @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
-  findLots() {
-    return this.lots.findAllLots();
+  findLots(@Query() query: LotQueryDto, @CurrentUser() actor: UserResponse) {
+    return this.lots.findAllLots(query, resolveTenantFilter(actor));
   }
 
   @Get('lots/:id')
   @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
-  findOneLot(@Param('id') id: string) {
-    return this.lots.findOneLot(id);
+  findOneLot(@Param('id') id: string, @CurrentUser() actor: UserResponse) {
+    return this.lots.findOneLot(id, resolveTenantFilter(actor));
   }
 
   @Patch('lots/:id/status')
@@ -139,7 +155,7 @@ export class ReactorController {
     @CurrentUser() actor: UserResponse,
     @Req() req: Request,
   ) {
-    const lot = await this.lots.updateLotStatus(id, dto);
+    const lot = await this.lots.updateLotStatus(id, dto, resolveTenantFilter(actor));
     const { ipAddress, userAgent } = getRequestMetadata(req);
     await this.audit.log({
       actor,
@@ -157,26 +173,31 @@ export class ReactorController {
 
   @Get('devices')
   @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
-  getDevices() {
-    return this.telemetry.getDeviceIds();
+  getDevices(@CurrentUser() actor: UserResponse) {
+    return this.telemetry.getDeviceIds(resolveReactorTenantFilter(actor));
   }
 
   @Get('telemetry')
   @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
-  getTelemetry(@Query() query: TelemetryQueryDto) {
-    return this.telemetry.getLatest({
-      lotId: query.lotId,
-      deviceId: query.deviceId,
-      limit: query.limit,
-    });
+  getTelemetry(@Query() query: TelemetryQueryDto, @CurrentUser() actor: UserResponse) {
+    const tenantFilter = resolveReactorTenantFilter(actor);
+    return this.telemetry.getLatest(
+      {
+        lotId: query.lotId,
+        deviceId: query.deviceId,
+        limit: query.limit,
+      },
+      tenantFilter,
+      actor,
+    );
   }
 
   // ── Alarms ────────────────────────────────────────────────
 
   @Get('alarms')
   @Roles(Role.USER, Role.OPERATOR, Role.ADMIN, Role.SUPERADMIN)
-  getAlarms(@Query('deviceId') deviceId?: string) {
-    return this.alarms.getActive(deviceId);
+  getAlarms(@Query('deviceId') deviceId: string | undefined, @CurrentUser() actor: UserResponse) {
+    return this.alarms.getActive(deviceId, resolveReactorTenantFilter(actor), actor);
   }
 
   @Patch('alarms/:id/resolve')
@@ -186,7 +207,7 @@ export class ReactorController {
     @CurrentUser() actor: UserResponse,
     @Req() req: Request,
   ) {
-    const alarm = await this.alarms.resolve(id);
+    const alarm = await this.alarms.resolve(id, actor);
     const { ipAddress, userAgent } = getRequestMetadata(req);
     await this.audit.log({
       actor,
@@ -209,18 +230,21 @@ export class ReactorController {
     @CurrentUser() actor: UserResponse,
     @Req() req: Request,
   ) {
+    await assertTenantAccessToDevice(this.prisma, actor, dto.deviceId);
+    // Firmware espera comandos en MAYÚSCULAS (START/STOP/EMERGENCY_STOP).
+    const command = dto.command.toUpperCase();
     const topic = `reactor/${dto.deviceId}/command`;
-    this.mqtt.publish(topic, JSON.stringify({ command: dto.command, ...(dto.payload ?? {}) }));
+    this.mqtt.publish(topic, JSON.stringify({ command, ...(dto.payload ?? {}) }));
     const { ipAddress, userAgent } = getRequestMetadata(req);
     await this.audit.log({
       actor,
       action: 'reactor.command.send',
       entity: 'Device',
       entityId: dto.deviceId,
-      metadata: { command: dto.command },
+      metadata: { command },
       ipAddress,
       userAgent,
     });
-    return { sent: true, topic, command: dto.command };
+    return { sent: true, topic, command };
   }
 }

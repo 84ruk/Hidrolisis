@@ -10,26 +10,93 @@ MqttManager* MqttManager::_instance = nullptr;
 void MqttManager::mqttCallback(char* topic, byte* payload, unsigned int length) {
     if (!_instance) return;
 
+    String topicStr(topic);
+    const char* id = _instance->_mqttUser;
+
+    // Limpieza retained (payload vacío) — no es un error.
+    if (length == 0 || payload == nullptr) {
+        return;
+    }
+    // Algunos brokers envían un solo byte nulo / espacio al limpiar retain.
+    if (length <= 2) {
+        bool onlyWhitespace = true;
+        for (unsigned int i = 0; i < length; i++) {
+            const char c = static_cast<char>(payload[i]);
+            if (c != '\0' && c != ' ' && c != '\n' && c != '\r' && c != '\t') {
+                onlyWhitespace = false;
+                break;
+            }
+        }
+        if (onlyWhitespace) return;
+    }
+
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, payload, length);
     if (err) {
-        Serial.printf("[MQTT] JSON parse error en %s: %s\n", topic, err.c_str());
+        LOG_INFO("[MQTT] JSON parse error en %s: %s\n", topic, err.c_str());
         return;
     }
 
-    String topicStr(topic);
-
-    if (topicStr == topicCommand()) {
-        const char* cmd = doc["command"];
-        if (cmd && _instance->_commandHandler) {
+    if (topicStr == topicCommand(id)) {
+        const char* cmdRaw = doc["command"];
+        if (cmdRaw && _instance->_commandHandler) {
+            // Normalizar a MAYÚSCULAS: el panel envía "start"/"stop",
+            // el firmware histórico espera "START"/"STOP".
+            char cmd[32];
+            size_t i = 0;
+            for (; cmdRaw[i] && i + 1 < sizeof(cmd); i++) {
+                const char c = cmdRaw[i];
+                cmd[i] = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c;
+            }
+            cmd[i] = '\0';
             _instance->_commandHandler(cmd, doc);
         }
-    } else if (topicStr == topicConfig()) {
-        // Mensaje vacío = limpieza de retained anterior (ignorar)
-        if (length == 0) return;
+    } else if (topicStr == topicConfig(id)) {
         _instance->handleConfig(doc);
+    } else if (topicStr == topicCredentials(id)) {
+        _instance->handleCredentials(doc);
+    } else if (topicStr == topicOtaTrigger(id)) {
+        _instance->handleOta(doc);
     }
-    // topicOtaTrigger: reservado para Sprint 2
+}
+
+bool MqttManager::useTls() const {
+#ifdef BUILD_ENV_PROD
+    return true;
+#else
+    return _port == 8883;
+#endif
+}
+
+// ─── configureTls ─────────────────────────────────────────────────────────────
+void MqttManager::configureTls() {
+    if (!useTls()) {
+        _client.setClient(_plainClient);
+        LOG_INFO("[MQTT] Transporte TCP plano habilitado\n");
+        return;
+    }
+
+    _client.setClient(_tlsClient);
+
+#ifdef BUILD_ENV_PROD
+    // Producción: verificación estricta del certificado del broker.
+    // TLS_CA_CERT debe contener el certificado PEM de la CA raíz.
+    _tlsClient.setCACert(TLS_CA_CERT);
+    LOG_INFO("[TLS] Verificacion de certificado habilitada\n");
+#else
+    // Desarrollo: si hay CA cert configurada, usarla. Si no, skip verify.
+  #ifdef TLS_DEV_SKIP_VERIFY
+    if (TLS_DEV_SKIP_VERIFY) {
+        _tlsClient.setInsecure();  // solo permitido en env:dev
+        LOG_INFO("[TLS] ADVERTENCIA: verificacion de certificado deshabilitada (DEV)\n");
+    } else {
+        _tlsClient.setCACert(TLS_CA_CERT);
+        LOG_INFO("[TLS] Verificacion de certificado habilitada (DEV con CA)\n");
+    }
+  #else
+    _tlsClient.setCACert(TLS_CA_CERT);
+  #endif
+#endif
 }
 
 // ─── begin ────────────────────────────────────────────────────────────────────
@@ -44,12 +111,31 @@ void MqttManager::begin(const char* ssid, const char* wifiPassword,
     _mqttUser     = mqttUser;
     _mqttPassword = mqttPassword;
 
+    configureTls();
+
     _client.setServer(_broker, _port);
     _client.setCallback(mqttCallback);
     _client.setKeepAlive(60);
-    _client.setBufferSize(1024);  // Config payloads pueden ser grandes
+    _client.setBufferSize(1024);
 
     connectWifi();
+    connectMqtt();
+}
+
+// ─── updateCredentials ────────────────────────────────────────────────────────
+void MqttManager::updateCredentials(const char* broker, uint16_t port,
+                                    const char* mqttUser, const char* mqttPassword) {
+    _broker       = broker;
+    _port         = port;
+    _mqttUser     = mqttUser;
+    _mqttPassword = mqttPassword;
+
+    // Desconectar limpiamente para que connectMqtt() use las nuevas credenciales
+    if (_client.connected()) {
+        _client.disconnect();
+    }
+    configureTls();
+    _client.setServer(_broker, _port);
     connectMqtt();
 }
 
@@ -68,22 +154,22 @@ void MqttManager::loop() {
 void MqttManager::connectWifi() {
     if (WiFi.status() == WL_CONNECTED) return;
 
-    Serial.printf("[WiFi] Conectando a %s", _ssid);
+    LOG_INFO("[WiFi] Conectando a '%s'", _ssid);
     WiFi.begin(_ssid, _wifiPassword);
 
     int attempts = 0;
     while (WiFi.status() != WL_CONNECTED && attempts < 20) {
         delay(500);
-        Serial.print(".");
+        LOG_INFO(".");
         attempts++;
     }
 
     if (WiFi.status() == WL_CONNECTED) {
-        Serial.printf("\n[WiFi] Conectado: %s\n", WiFi.localIP().toString().c_str());
+        LOG_INFO("\n[WiFi] Conectado — IP: %s\n", WiFi.localIP().toString().c_str());
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-        Serial.println("[NTP] Sincronizando tiempo...");
+        LOG_VERBOSE("[NTP] Sincronizando tiempo...\n");
     } else {
-        Serial.println("\n[WiFi] Fallo de conexion");
+        LOG_INFO("\n[WiFi] Fallo de conexion\n");
     }
 }
 
@@ -92,26 +178,40 @@ void MqttManager::connectMqtt() {
     if (_client.connected()) return;
     if (WiFi.status() != WL_CONNECTED) return;
 
-    Serial.printf("[MQTT] Conectando a %s:%d...", _broker, _port);
+    // El clientId MQTT debe ser único por dispositivo y estable entre reconexiones.
+    // Usamos _mqttUser (= deviceId) como clientId. Si por alguna razón no está
+    // disponible, generamos uno desde el MAC para evitar colisión con otro dispositivo.
+    char clientId[24];
+    if (_mqttUser && strlen(_mqttUser) > 0) {
+        strncpy(clientId, _mqttUser, sizeof(clientId) - 1);
+        clientId[sizeof(clientId) - 1] = '\0';
+    } else {
+        uint8_t mac[6];
+        WiFi.macAddress(mac);
+        snprintf(clientId, sizeof(clientId), "reactor-%02X%02X%02X", mac[3], mac[4], mac[5]);
+    }
+
+    LOG_INFO("[MQTT] Conectando a %s:%d (id: %s)...", _broker, _port, clientId);
 
     bool ok;
     if (_mqttUser && _mqttPassword) {
-        ok = _client.connect(MQTT_CLIENT_ID, _mqttUser, _mqttPassword);
+        ok = _client.connect(clientId, _mqttUser, _mqttPassword);
     } else {
-        ok = _client.connect(MQTT_CLIENT_ID);
+        ok = _client.connect(clientId);
     }
 
     if (ok) {
-        Serial.println(" OK");
-        // Proceso
-        _client.subscribe(topicCommand().c_str(), 1);
-        // Gestión de dispositivos
-        _client.subscribe(topicConfig().c_str(),     1);  // Config push con retain
-        _client.subscribe(topicOtaTrigger().c_str(), 1);  // OTA trigger (Sprint 2)
-        Serial.printf("[MQTT] Suscrito a %s, %s\n",
-                      topicConfig().c_str(), topicCommand().c_str());
+        LOG_INFO(" OK\n");
+        _client.subscribe(topicCommand(_mqttUser).c_str(),     1);
+        _client.subscribe(topicConfig(_mqttUser).c_str(),      1);
+        _client.subscribe(topicOtaTrigger(_mqttUser).c_str(),  1);
+        _client.subscribe(topicCredentials(_mqttUser).c_str(), 1);  // F4-B: rotación de credenciales
+        LOG_VERBOSE("[MQTT] Suscrito a: %s | %s | %s\n",
+                    topicConfig(_mqttUser).c_str(),
+                    topicCommand(_mqttUser).c_str(),
+                    topicCredentials(_mqttUser).c_str());
     } else {
-        Serial.printf(" error (rc=%d)\n", _client.state());
+        LOG_INFO(" error (rc=%d)\n", _client.state());
     }
 }
 
@@ -130,13 +230,42 @@ String MqttManager::getTimestamp() {
 // ─── handleConfig ─────────────────────────────────────────────────────────────
 void MqttManager::handleConfig(const JsonDocument& doc) {
     if (!_configHandler) {
-        Serial.println("[CFG] Config recibida pero no hay handler registrado");
+        LOG_INFO("[CFG] Config recibida pero no hay handler registrado\n");
         return;
     }
 
-    RuntimeConfig candidate;
-    int configVersion = doc["configVersion"] | 0;
+    const int configVersion = doc["configVersion"] | 0;
 
+    // ── Anti-replay: verificar issuedAt ──────────────────────────────────────
+    // Protege contra retained messages muy antiguos que el broker reenvía
+    // tras un reinicio o reconexión. Si NTP no está sincronizado, omitir.
+    const char* issuedAt = doc["issuedAt"] | "";
+    if (strlen(issuedAt) > 0) {
+        struct tm tm{};
+        // Formato esperado: "2026-03-28T12:00:00.000Z"
+        if (strptime(issuedAt, "%Y-%m-%dT%H:%M:%S", &tm)) {
+            time_t issuedEpoch = mktime(&tm);
+            time_t now         = time(nullptr);
+            // Solo verificar si NTP está sincronizado (epoch > año 2020)
+            if (now > 1577836800L) {
+                const long ageSec = (long)difftime(now, issuedEpoch);
+                if (ageSec > (long)(CONFIG_MAX_AGE_MS / 1000)) {
+                    LOG_INFO("[CFG] Config v%d RECHAZADA: issuedAt demasiado antiguo (%ld s)\n",
+                             configVersion, ageSec);
+                    const int ackVersion = configVersion > 0 ? configVersion : 1;
+                    publishConfigAck(ackVersion, "rejected", "issuedAt too old", nullptr);
+                    return;
+                }
+            }
+        }
+    }
+
+    // ── Extraer hash del payload ──────────────────────────────────────────────
+    // El device lo devuelve en el ACK para que el backend verifique integridad.
+    _pendingConfigHash = doc["configHash"].as<String>();
+
+    // ── Parsear campos de configuración ──────────────────────────────────────
+    RuntimeConfig candidate;
     candidate.shuntOhms               = doc["shuntOhms"]               | candidate.shuntOhms;
     candidate.adsChannel               = doc["adsChannel"]               | candidate.adsChannel;
     candidate.tempRangeMin             = doc["tempRangeMin"]             | candidate.tempRangeMin;
@@ -145,6 +274,17 @@ void MqttManager::handleConfig(const JsonDocument& doc) {
     candidate.telemetryIntervalMs      = doc["telemetryIntervalMs"]      | candidate.telemetryIntervalMs;
     candidate.safetyTempMaxC           = doc["safetyTempMaxC"]           | candidate.safetyTempMaxC;
     candidate.pumpMaxPulsesHour        = doc["pumpMaxPulsesHour"]        | candidate.pumpMaxPulsesHour;
+    {
+        const char* mode = doc["sensorMode"] | "REQUIRED";
+        candidate.sensorMode = (strcmp(mode, "COMMISSIONING") == 0) ? 1 : 0;
+    }
+    candidate.precheckTicks            = (uint8_t)constrain((int)(doc["precheckTicks"] | 3), 1, 30);
+    // No usar `doc[x] | true`: con bool, `false | true` queda true en C++.
+    if (doc["relaysActiveLow"].is<bool>()) {
+        candidate.relaysActiveLow = doc["relaysActiveLow"].as<bool>();
+    } else {
+        candidate.relaysActiveLow = RELAYS_ACTIVE_LOW_DEFAULT;
+    }
     candidate.defaultTargetTempC       = doc["defaultTargetTempC"]       | candidate.defaultTargetTempC;
     candidate.defaultPhMin             = doc["defaultPhMin"]             | candidate.defaultPhMin;
     candidate.defaultPhMax             = doc["defaultPhMax"]             | candidate.defaultPhMax;
@@ -153,7 +293,8 @@ void MqttManager::handleConfig(const JsonDocument& doc) {
     candidate.defaultInactivationMin   = doc["defaultInactivationMin"]   | candidate.defaultInactivationMin;
     candidate.configVersion            = configVersion;
 
-    Serial.printf("[CFG] Config recibida v%d\n", configVersion);
+    LOG_INFO("[CFG] Config v%d recibida (hash: %.8s...)\n",
+             configVersion, _pendingConfigHash.c_str());
     _configHandler(candidate, configVersion);
 }
 
@@ -165,7 +306,7 @@ void MqttManager::publishTelemetry(float tempC, float pH,
     if (!_client.connected()) return;
 
     JsonDocument doc;
-    doc["deviceId"]   = DEVICE_ID;
+    doc["deviceId"]   = _mqttUser;
     doc["timestamp"]  = getTimestamp();
     doc["tempC"]      = roundf(tempC * 100) / 100.0f;
     doc["pH"]         = roundf(pH   * 100) / 100.0f;
@@ -175,7 +316,7 @@ void MqttManager::publishTelemetry(float tempC, float pH,
 
     char buf[256];
     serializeJson(doc, buf, sizeof(buf));
-    _client.publish(topicTelemetry().c_str(), buf);  // QoS 0
+    _client.publish(topicTelemetry(_mqttUser).c_str(), buf);  // QoS 0
 }
 
 void MqttManager::publishAlarm(const char* type, const char* severity,
@@ -183,7 +324,7 @@ void MqttManager::publishAlarm(const char* type, const char* severity,
     if (!_client.connected()) return;
 
     JsonDocument doc;
-    doc["deviceId"]  = DEVICE_ID;
+    doc["deviceId"]  = _mqttUser;
     doc["timestamp"] = getTimestamp();
     doc["type"]      = type;
     doc["severity"]  = severity;
@@ -191,20 +332,20 @@ void MqttManager::publishAlarm(const char* type, const char* severity,
 
     char buf[256];
     serializeJson(doc, buf, sizeof(buf));
-    _client.publish(topicAlarm().c_str(), buf, false);  // QoS 0 (PubSubClient no soporta QoS 1 aqui)
+    _client.publish(topicAlarm(_mqttUser).c_str(), buf, false);
 }
 
 void MqttManager::publishEvent(const char* state) {
     if (!_client.connected()) return;
 
     JsonDocument doc;
-    doc["deviceId"]  = DEVICE_ID;
+    doc["deviceId"]  = _mqttUser;
     doc["timestamp"] = getTimestamp();
     doc["state"]     = state;
 
     char buf[128];
     serializeJson(doc, buf, sizeof(buf));
-    _client.publish(topicEvent().c_str(), buf, false);
+    _client.publish(topicEvent(_mqttUser).c_str(), buf, false);
 }
 
 // ─── Publicaciones de gestión ──────────────────────────────────────────────────
@@ -216,19 +357,119 @@ void MqttManager::publishHeartbeat(const char* firmwareVersion,
     if (!_client.connected()) return;
 
     JsonDocument doc;
-    doc["deviceId"]       = DEVICE_ID;
-    doc["timestamp"]      = getTimestamp();
-    doc["firmwareVersion"]= firmwareVersion;
-    doc["freeHeapBytes"]  = freeHeapBytes;
-    doc["uptimeSeconds"]  = uptimeSeconds;
-    doc["configVersion"]  = configVersion;
-    doc["ipAddress"]      = WiFi.localIP().toString();
-    doc["macAddress"]     = WiFi.macAddress();
+    doc["deviceId"]        = _mqttUser;
+    doc["timestamp"]       = getTimestamp();
+    doc["firmwareVersion"] = firmwareVersion;
+    doc["freeHeapBytes"]   = freeHeapBytes;
+    doc["uptimeSeconds"]   = uptimeSeconds;
+    doc["configVersion"]   = configVersion;
+    doc["ipAddress"]       = WiFi.localIP().toString();
+    // MAC se incluye en heartbeat para identificación de dispositivo — no es secreto
+    doc["macAddress"]      = WiFi.macAddress();
 
     char buf[384];
     serializeJson(doc, buf, sizeof(buf));
-    _client.publish(topicHeartbeat().c_str(), buf);  // QoS 0
-    Serial.printf("[HB] Heartbeat enviado v%d heap=%u\n", configVersion, freeHeapBytes);
+    _client.publish(topicHeartbeat(_mqttUser).c_str(), buf);  // QoS 0
+    LOG_INFO("[HB] Heartbeat v%d heap=%u\n", configVersion, freeHeapBytes);
+}
+
+// ─── handleCredentials ────────────────────────────────────────────────────────
+/**
+ * Invocado cuando el backend envía nuevas credenciales MQTT (F4-B).
+ *
+ * Protocolo:
+ *   1. Backend publica { rotationId, username, password, host, port }
+ *      en reactor/{id}/credentials (QoS 1, NOT retained).
+ *   2. El device guarda en NVS (via _credentialsHandler, que usa atomic slots).
+ *   3. El device publica ACK con publishCredentialsAck(rotationId, "saved").
+ *   4. El backend recibe ACK → actualiza EMQX → el device reconecta.
+ *
+ * Si el handler no está registrado, se ignora el mensaje y no se publica ACK.
+ * El backend reintentará si no recibe ACK dentro del timeout configurado.
+ */
+void MqttManager::handleCredentials(const JsonDocument& doc) {
+    const char* rotationId = doc["rotationId"] | "";
+    const char* username   = doc["username"]   | "";
+    const char* password   = doc["password"]   | "";
+    const char* host       = doc["host"]       | "";
+    const int   port       = doc["port"]       | (int)MQTT_PORT_DEFAULT;
+
+    if (strlen(rotationId) == 0 || strlen(username) == 0 ||
+        strlen(password)   == 0 || strlen(host)     == 0) {
+        LOG_INFO("[CRED] Payload de credenciales incompleto — ignorando\n");
+        return;
+    }
+
+    LOG_INFO("[CRED] Rotacion recibida (rotationId: %.8s...) host: %s:%d usuario: %s\n",
+             rotationId, host, port, username);
+    LOG_SENSITIVE("newPassword", password);
+
+    if (!_credentialsHandler) {
+        LOG_INFO("[CRED] Sin handler registrado — ignorando rotacion\n");
+        return;
+    }
+
+    _credentialsHandler(rotationId, username, password, host, (uint16_t)port);
+    // El handler es responsable de llamar publishCredentialsAck() y reconectar.
+}
+
+void MqttManager::publishCredentialsAck(const char* rotationId, const char* status) {
+    if (!_client.connected()) return;
+
+    JsonDocument doc;
+    doc["deviceId"]        = _mqttUser;
+    doc["rotationId"]      = rotationId;
+    doc["status"]          = status;
+    doc["timestamp"]       = getTimestamp();
+    doc["firmwareVersion"] = FIRMWARE_VERSION;
+
+    char buf[256];
+    serializeJson(doc, buf, sizeof(buf));
+    _client.publish(topicCredentialsAck(_mqttUser).c_str(), buf, false);
+    LOG_INFO("[CRED] ACK: %s (rotationId: %.8s...)\n", status, rotationId);
+}
+
+// ─── handleOta ────────────────────────────────────────────────────────────────
+/**
+ * Invocado cuando el backend envía un trigger OTA (F6-A).
+ *
+ * Protocolo (backend → device):
+ *   Topic: reactor/{deviceId}/ota/trigger (QoS 1, NOT retained)
+ *   Payload: { updateId, version, versionInt, url, sha256 }
+ *
+ * Si el handler OTA no está registrado, se ignora y se loguea un aviso.
+ * OtaManager publica el estado vía publishOtaStatus() durante el proceso.
+ */
+void MqttManager::handleOta(const JsonDocument& doc) {
+    if (!_otaHandler) {
+        LOG_INFO("[OTA] Trigger recibido pero no hay handler registrado\n");
+        return;
+    }
+    const char* updateId = doc["updateId"] | "unknown";
+    LOG_INFO("[OTA] Trigger recibido (updateId: %.8s...)\n", updateId);
+    _otaHandler(doc);
+}
+
+void MqttManager::publishOtaStatus(const char* updateId,
+                                    const char* status,
+                                    const char* detail) {
+    if (!_client.connected()) return;
+
+    JsonDocument doc;
+    doc["deviceId"]        = _mqttUser;
+    doc["updateId"]        = updateId;
+    doc["status"]          = status;
+    doc["firmwareVersion"] = FIRMWARE_VERSION;
+    doc["timestamp"]       = getTimestamp();
+
+    if (detail && strlen(detail) > 0) {
+        doc["detail"] = detail;
+    }
+
+    char buf[300];
+    serializeJson(doc, buf, sizeof(buf));
+    _client.publish(topicOtaStatus(_mqttUser).c_str(), buf, false);
+    LOG_INFO("[OTA] Status publicado: %s (updateId: %.8s...)\n", status, updateId);
 }
 
 void MqttManager::publishConfigAck(int configVersion,
@@ -238,10 +479,10 @@ void MqttManager::publishConfigAck(int configVersion,
     if (!_client.connected()) return;
 
     JsonDocument doc;
-    doc["deviceId"]      = DEVICE_ID;
-    doc["configVersion"] = configVersion;
-    doc["status"]        = status;
-    doc["timestamp"]     = getTimestamp();
+    doc["deviceId"]        = _mqttUser;
+    doc["configVersion"]   = configVersion;
+    doc["status"]          = status;
+    doc["timestamp"]       = getTimestamp();
     doc["firmwareVersion"] = FIRMWARE_VERSION;
 
     if (reason && strlen(reason) > 0) {
@@ -251,8 +492,15 @@ void MqttManager::publishConfigAck(int configVersion,
         doc["rejectedFields"] = rejectedFields;
     }
 
+    // Incluir hash del config recibido para que el backend verifique integridad.
+    // Se consume una sola vez: la próxima llamada no lo incluirá si no hay nuevo config.
+    if (_pendingConfigHash.length() > 0) {
+        doc["configHash"]    = _pendingConfigHash;
+        _pendingConfigHash   = "";
+    }
+
     char buf[512];
     serializeJson(doc, buf, sizeof(buf));
-    _client.publish(topicConfigAck().c_str(), buf, false);
-    Serial.printf("[CFG] ACK enviado: %s v%d\n", status, configVersion);
+    _client.publish(topicConfigAck(_mqttUser).c_str(), buf, false);
+    LOG_INFO("[CFG] ACK: %s v%d\n", status, configVersion);
 }

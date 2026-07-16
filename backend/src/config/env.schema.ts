@@ -32,8 +32,107 @@ export const envSchema = Joi.object({
     .truthy('true')
     .falsy('false')
     .default(false),
+  ALERT_RETENTION_DAYS: Joi.number().integer().min(1).default(90),
+  ALERT_CLEANUP_INTERVAL_MS: Joi.number().integer().min(60_000).default(21600000),
+  REQUIRE_DEVICE_SECRET: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(false),
+  MAIL_ENABLED: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(false),
+  MAIL_HOST: Joi.string().optional(),
+  MAIL_PORT: Joi.number().integer().optional(),
+  MAIL_SECURE: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .optional(),
+  MAIL_USER: Joi.string().optional(),
+  MAIL_PASS: Joi.string().optional(),
+  MAIL_FROM: Joi.string().email().optional(),
+  MAIL_FROM_NAME: Joi.string().optional(),
+  MAIL_REPLY_TO: Joi.string().email().optional(),
+  MAIL_FAIL_HARD: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(false),
   // Credenciales MQTT. Opcionales para entorno de desarrollo sin auth.
   // Requeridas cuando Mosquitto tiene allow_anonymous false.
   MQTT_USERNAME: Joi.string().optional(),
   MQTT_PASSWORD: Joi.string().optional(),
+  // Secret compartido entre el broker (EMQX/mosquitto-go-auth) y NestJS.
+  // El broker lo envía como "Authorization: Bearer <secret>" al llamar a /mqtt/auth y /mqtt/acl.
+  // Si no está configurado, los endpoints devuelven 404 (deshabilitados).
+  // Mínimo 32 caracteres en producción.
+  MQTT_HTTP_AUTH_SECRET: Joi.string().min(32).optional(),
+  // EMQX Cloud REST API — para gestión automática de usuarios MQTT.
+  // Si no se configura, el servicio es un no-op (útil en dev con Mosquitto).
+  // EMQX_API_URL  → https://<host>:8443/api/v5
+  // EMQX_API_KEY  → App ID del Deployment API Key
+  // EMQX_API_SECRET → App Secret del Deployment API Key
+  // EMQX_AUTH_ID  → ID del autenticador (default: password_based:built_in_database)
+  EMQX_API_URL:    Joi.string().uri().optional(),
+  EMQX_API_KEY:    Joi.string().optional(),
+  EMQX_API_SECRET: Joi.string().optional(),
+  EMQX_AUTH_ID:    Joi.string().default('password_based:built_in_database'),
+  // Host y puerto MQTT que el ESP32 usa para conectarse al broker.
+  // Puede diferir de MQTT_BROKER_URL (que es la conexión interna del backend).
+  // Se devuelve al dispositivo en la respuesta de POST /provision.
+  MQTT_DEVICE_HOST: Joi.string().hostname().default('localhost'),
+  MQTT_DEVICE_PORT: Joi.number().integer().min(1).max(65535).default(1883),
+  // Duración del código de provisioning (en minutos). Default: 15 min.
+  PROVISIONING_CODE_EXPIRATION_MINUTES: Joi.number().integer().min(1).default(15),
+  // Mosquitto local en Docker — solo para desarrollo sin EMQX.
+  // Si está configurado, el backend actualiza el passwd file del contenedor automáticamente
+  // al rotar o revocar credenciales (docker exec). En producción dejar vacío.
+  // Ejemplo: MQTT_LOCAL_DOCKER_CONTAINER=hacka-mqtt
+  MQTT_LOCAL_DOCKER_CONTAINER: Joi.string().optional(),
+  // Orígenes permitidos para el WebSocket (comma-separated). Ej: https://app.example.com
+  WEBSOCKET_CORS_ORIGINS: Joi.string().optional(),
+  // Rate limiting global (todas las rutas)
+  THROTTLE_TTL_MS:      Joi.number().integer().min(1000).default(60_000),
+  THROTTLE_LIMIT:       Joi.number().integer().min(1).default(100),
+  // Rate limiting estricto para rutas de autenticación sensibles
+  THROTTLE_AUTH_TTL_MS: Joi.number().integer().min(1000).default(60_000),
+  THROTTLE_AUTH_LIMIT:  Joi.number().integer().min(1).default(5),
+
+  // ── Seguridad del provisioning ────────────────────────────────────────────
+  // Secret para firmar claim tokens (HMAC-SHA256). Opcional en desarrollo.
+  // Producción: obligatorio, mínimo 32 caracteres.
+  CLAIM_SECRET: Joi.when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(32).required(),
+    otherwise: Joi.string().min(16).optional().allow(''),
+  }),
+  // Exigir claim token firmado cuando CLAIM_SECRET está activo.
+  // Producción: default true (fail-closed). Desarrollo: default false.
+  CLAIM_STRICT: Joi.when('NODE_ENV', {
+    is: 'production',
+    then: Joi.boolean().truthy('true').falsy('false').default(true),
+    otherwise: Joi.boolean().truthy('true').falsy('false').default(false),
+  }),
+
+  // ── OTA firmware storage ──────────────────────────────────────────────────
+  // Directorio donde se almacenan los binarios de firmware subidos.
+  // Ruta absoluta recomendada en producción. Default dev: ./ota-uploads (relativo a cwd).
+  OTA_STORAGE_PATH: Joi.string().optional(),
+  // URL base del backend (usada para construir la URL de descarga del OTA trigger).
+  // Ej: https://api.tudominio.com
+  OTA_BASE_URL: Joi.when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().uri().required(),
+    otherwise: Joi.string().uri().default('http://localhost:3001'),
+  }),
+  // Tiempo de expiración del token de descarga OTA en minutos.
+  OTA_TOKEN_EXPIRY_MINUTES: Joi.number().integer().min(5).default(60),
+
+  // ── CORS ──────────────────────────────────────────────────────────────────
+  // URL base del frontend. En producción es obligatoria y restringe CORS.
+  // En desarrollo se añade automáticamente localhost.
+  FRONTEND_URL: Joi.when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().uri().required(),
+    otherwise: Joi.string().uri().default('http://localhost:3000'),
+  }),
 });

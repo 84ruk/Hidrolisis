@@ -1,0 +1,15 @@
+# PlatformIO build artifacts
+.pio/
+
+# Claves de seguridad hardware — NUNCA commitear
+keys/
+*.pem
+*.key
+*_key.bin
+*_enc.bin
+*_signed.bin
+
+# Binarios cifrados o firmados generados localmente
+firmware_enc.bin
+firmware_signed.bin
+bootloader_enc.bin

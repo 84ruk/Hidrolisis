@@ -118,14 +118,36 @@ describe('Forgot / Reset Password (e2e)', () => {
   });
 
   describe('POST /auth/reset-password', () => {
-    it('con token inválido → 400, mensaje neutro', async () => {
+    it('con token inválido (sin separador) → 400, mensaje neutro', async () => {
       const res = await request(app.getHttpServer())
         .post('/auth/reset-password')
-        .send({ token: 'invalid-token', newPassword: 'NewPass123!' })
+        .send({ token: 'tokensincolondoseparador', newPassword: 'NewPass123!' })
         .expect(400);
 
       expect(res.body.message).toBeDefined();
       assertNoSensitiveFields(res.body);
+    });
+
+    it('con token con formato válido pero usuario inexistente → 400', async () => {
+      const fakeUserId = 'claaaaaaaaaaaaaaaaaaaaaaaaa';
+      const fakeToken = `${fakeUserId}:abc123def456`;
+
+      const res = await request(app.getHttpServer())
+        .post('/auth/reset-password')
+        .send({ token: fakeToken, newPassword: 'NewPass123!' })
+        .expect(400);
+
+      expect(res.body.message).toBeDefined();
+      assertNoSensitiveFields(res.body);
+    });
+
+    it('con nueva contraseña débil → 400 (validación de complejidad)', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/auth/reset-password')
+        .send({ token: 'sometoken', newPassword: 'password' })
+        .expect(400);
+
+      expect(res.body.message).toBeDefined();
     });
 
     it('con token expirado → 400', async () => {

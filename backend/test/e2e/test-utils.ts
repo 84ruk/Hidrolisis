@@ -39,9 +39,31 @@ export async function truncateUsers(prisma: PrismaService): Promise<void> {
   await prisma.user.deleteMany({});
 }
 
+export async function truncateTenants(prisma: PrismaService): Promise<void> {
+  await prisma.tenant.deleteMany({});
+}
+
+export async function createTenantInDb(
+  prisma: PrismaService,
+  data: { name: string; slug: string } = { name: 'Test Tenant', slug: 'test-tenant' },
+): Promise<string> {
+  const tenant = await prisma.tenant.create({
+    data: { name: data.name, slug: data.slug },
+    select: { id: true },
+  });
+  return tenant.id;
+}
+
 export async function createUserInDb(
   prisma: PrismaService,
-  data: { email: string; password: string; role: Role; firstName?: string; lastName?: string },
+  data: {
+    email: string;
+    password: string;
+    role: Role;
+    firstName?: string;
+    lastName?: string;
+    tenantId?: string;
+  },
 ): Promise<{ id: string; email: string; role: Role }> {
   const passwordHash = await argon2.hash(data.password);
   const user = await prisma.user.create({
@@ -52,6 +74,7 @@ export async function createUserInDb(
       lastName: data.lastName ?? '',
       role: data.role,
       status: UserStatus.ACTIVE,
+      tenantId: data.tenantId ?? null,
     },
   });
   return { id: user.id, email: user.email, role: user.role };
@@ -133,4 +156,14 @@ export function assertNoSensitiveFields(obj: any): void {
       assertNoSensitiveFields(obj[key]);
     }
   }
+}
+
+/** Expone el servidor HTTP en puerto efímero (requerido para e2e WebSocket). */
+export async function listenE2eApp(app: INestApplication): Promise<number> {
+  await app.listen(0, '127.0.0.1');
+  const addr = app.getHttpServer().address();
+  if (!addr || typeof addr === 'string') {
+    throw new Error('Unable to resolve e2e app listen port');
+  }
+  return addr.port;
 }

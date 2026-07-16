@@ -62,6 +62,20 @@ export interface Alarm {
   createdAt: string;
 }
 
+export interface PaginatedLots {
+  data: Lot[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface ReactorStats {
+  devices: { online: number; stale: number; offline: number; updating: number; total: number };
+  lots: { running: number; idle: number; total: number };
+  activeAlarms: number;
+  activeOperationalAlerts: number;
+}
+
 // ── Recipe API ───────────────────────────────────────────
 
 export async function getRecipes() {
@@ -86,10 +100,22 @@ export async function updateRecipe(id: string, dto: Partial<Omit<Recipe, 'id' | 
   });
 }
 
+// ── Stats ────────────────────────────────────────────────
+
+export async function getStats() {
+  return api<ReactorStats>('/reactor/stats');
+}
+
 // ── Lot API ──────────────────────────────────────────────
 
-export async function getLots() {
-  return api<Lot[]>('/reactor/lots');
+export async function getLots(opts?: { page?: number; limit?: number; status?: LotStatus; recipeId?: string }) {
+  const params = new URLSearchParams();
+  if (opts?.page) params.set('page', String(opts.page));
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  if (opts?.status) params.set('status', opts.status);
+  if (opts?.recipeId) params.set('recipeId', opts.recipeId);
+  const qs = params.toString();
+  return api<PaginatedLots>(`/reactor/lots${qs ? `?${qs}` : ''}`);
 }
 
 export async function getLot(id: string) {
@@ -136,9 +162,13 @@ export async function resolveAlarm(id: string) {
   return api<Alarm>(`/reactor/alarms/${id}/resolve`, { method: 'PATCH' });
 }
 
-export async function sendCommand(deviceId: string, command: string) {
+export async function sendCommand(
+  deviceId: string,
+  command: string,
+  payload?: Record<string, unknown>,
+) {
   return api<{ sent: boolean; topic: string; command: string }>('/reactor/command', {
     method: 'POST',
-    body: JSON.stringify({ deviceId, command }),
+    body: JSON.stringify({ deviceId, command, ...(payload ? { payload } : {}) }),
   });
 }

@@ -5,12 +5,14 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import { AuthService, AuthResponse, AuthTokens } from './auth.service';
 import { AuthResponseDto } from './dto/auth-response.dto';
 import { AuthTokensDto } from './dto/auth-tokens.dto';
@@ -19,7 +21,9 @@ import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { HttpsOnlyGuard } from '../common/guards/https-only.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { UserResponseDto } from '../users/dto/user-response.dto';
 import { UserResponse } from '../users/users.service';
@@ -37,6 +41,7 @@ import { getRequestMetadata } from '../audit/audit.utils';
 
 @ApiTags('auth')
 @Controller('auth')
+@UseGuards(HttpsOnlyGuard)
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
@@ -87,6 +92,7 @@ export class AuthController {
   }
 
   @Post('refresh')
+  @SkipThrottle({ auth: true })
   @ApiOperation({ summary: 'Refrescar tokens' })
   @ApiBody({ type: RefreshTokenDto })
   @ApiResponse({ status: 201, description: 'Nuevos tokens', type: AuthTokensDto })
@@ -108,6 +114,7 @@ export class AuthController {
   }
 
   @Post('logout')
+  @SkipThrottle({ auth: true })
   @ApiOperation({ summary: 'Cerrar sesión' })
   @ApiBody({ type: RefreshTokenDto })
   @ApiResponse({ status: 201, description: 'Sesión cerrada' })
@@ -128,6 +135,7 @@ export class AuthController {
   }
 
   @Get('me')
+  @SkipThrottle({ auth: true })
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Usuario actual (JWT)' })
@@ -135,6 +143,29 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'No autenticado' })
   async me(@CurrentUser() user: UserResponse): Promise<UserResponse> {
     return user;
+  }
+
+  @Patch('password')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Cambiar contraseña (usuario autenticado)' })
+  @ApiBody({ type: ChangePasswordDto })
+  @ApiResponse({ status: 200, description: 'Contraseña actualizada. Sesiones en otros dispositivos invalidadas.' })
+  @ApiResponse({ status: 401, description: 'Contraseña actual incorrecta' })
+  async changePassword(
+    @Body() dto: ChangePasswordDto,
+    @CurrentUser() user: UserResponse,
+    @Req() req: Request,
+  ): Promise<{ message: string }> {
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.authService.changePassword(
+      user.id,
+      dto.currentPassword,
+      dto.newPassword,
+      { ipAddress, userAgent },
+    );
+    return { message: 'Password updated. Other sessions have been invalidated.' };
   }
 
   @Post('forgot-password')
@@ -153,8 +184,12 @@ export class AuthController {
   @ApiBody({ type: ResetPasswordDto })
   @ApiResponse({ status: 200, description: 'Contraseña actualizada' })
   @ApiResponse({ status: 400, description: 'Token inválido o expirado' })
-  async resetPassword(@Body() dto: ResetPasswordDto): Promise<{ message: string }> {
-    await this.authService.resetPassword(dto.token, dto.newPassword);
+  async resetPassword(
+    @Body() dto: ResetPasswordDto,
+    @Req() req: Request,
+  ): Promise<{ message: string }> {
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.authService.resetPassword(dto.token, dto.newPassword, { ipAddress, userAgent });
     return { message: 'Password has been reset. You can now log in with your new password.' };
   }
 }

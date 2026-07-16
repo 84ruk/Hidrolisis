@@ -7,13 +7,15 @@ type Variant = 'primary' | 'secondary' | 'outline' | 'destructive' | 'ghost';
 
 const variantClasses: Record<Variant, string> = {
   primary:
-    'bg-[var(--primary)] text-[var(--primary-foreground)] hover:bg-[var(--primary-hover)] shadow-sm',
-  secondary: 'bg-slate-100 text-slate-700 hover:bg-slate-200',
+    'bg-[var(--primary)] text-[var(--primary-foreground)] hover:bg-[var(--primary-hover)] border border-transparent',
+  secondary:
+    'border border-[var(--card-border-strong)] bg-white text-[var(--foreground)] hover:border-[var(--foreground-muted)] hover:bg-[var(--muted)]',
   outline:
-    'border border-slate-300 bg-transparent text-slate-700 hover:bg-slate-50',
+    'border border-[var(--card-border-strong)] bg-transparent text-[var(--foreground-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]',
   destructive:
-    'bg-[var(--destructive)] text-white hover:bg-[var(--destructive-hover)]',
-  ghost: 'text-slate-600 hover:bg-slate-100',
+    'bg-[var(--destructive)] text-white hover:bg-[var(--destructive-hover)] border border-transparent',
+  ghost:
+    'text-[var(--foreground-secondary)] shadow-none hover:bg-[var(--surface-raised)] hover:text-[var(--foreground)]',
 };
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -23,9 +25,9 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 };
 
 const sizeClasses = {
-  sm: 'px-3 py-1.5 text-sm rounded-[var(--radius-sm)]',
-  md: 'px-4 py-2 text-sm font-medium rounded-[var(--radius-sm)]',
-  lg: 'px-6 py-3 text-base font-medium rounded-lg',
+  sm: 'px-3 py-1.5 text-xs',
+  md: 'px-4 py-2 text-sm',
+  lg: 'px-6 py-2.5 text-sm',
 };
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -43,7 +45,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     ref,
   ) => {
     const base =
-      'inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:pointer-events-none';
+      'inline-flex items-center justify-center gap-2 font-medium transition-colors shadow-sm disabled:opacity-50 disabled:pointer-events-none cursor-pointer';
     const variantClass = variantClasses[variant];
     const sizeClass = sizeClasses[size];
 
@@ -52,13 +54,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         type={type}
         className={`${base} ${variantClass} ${sizeClass} ${className}`}
+        style={{ borderRadius: 'var(--radius)' }}
         disabled={disabled || isLoading}
         aria-busy={isLoading}
         {...props}
       >
         {isLoading ? (
           <>
-            <Spinner className="size-4 shrink-0" />
+            <Spinner className="size-3.5 shrink-0" />
             <span>{children}</span>
           </>
         ) : (

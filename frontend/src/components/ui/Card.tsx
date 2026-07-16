@@ -7,7 +7,8 @@ export function Card({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={`rounded-[var(--radius)] border border-[var(--card-border)] bg-[var(--card)] p-6 shadow-[var(--shadow)] ${className}`}
+      className={`border border-[var(--card-border)] bg-[var(--card)] shadow-sm transition-shadow hover:shadow-md ${className}`}
+      style={{ borderRadius: 'var(--radius)' }}
       {...props}
     >
       {children}
@@ -21,7 +22,10 @@ export function CardHeader({
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={`mb-4 ${className}`} {...props}>
+    <div
+      className={`border-b border-[var(--card-border)] px-5 py-3 ${className}`}
+      {...props}
+    >
       {children}
     </div>
   );
@@ -33,7 +37,10 @@ export function CardTitle({
   ...props
 }: React.HTMLAttributes<HTMLHeadingElement>) {
   return (
-    <h2 className={`text-lg font-semibold text-slate-900 ${className}`} {...props}>
+    <h2
+      className={`text-base font-semibold text-[var(--foreground)] ${className}`}
+      {...props}
+    >
       {children}
     </h2>
   );
@@ -45,7 +52,10 @@ export function CardDescription({
   ...props
 }: React.HTMLAttributes<HTMLParagraphElement>) {
   return (
-    <p className={`mt-1 text-sm text-slate-500 ${className}`} {...props}>
+    <p
+      className={`mt-1 text-sm text-[var(--foreground-muted)] ${className}`}
+      {...props}
+    >
       {children}
     </p>
   );
@@ -56,5 +66,9 @@ export function CardContent({
   children,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={className} {...props}>{children}</div>;
+  return (
+    <div className={`p-5 ${className}`} {...props}>
+      {children}
+    </div>
+  );
 }

@@ -270,6 +270,49 @@ export class AuthService {
   }
 
   /**
+   * Change password: verifica la contraseña actual antes de actualizar.
+   * Invalida el refresh token para forzar re-autenticación en otros dispositivos.
+   */
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    auditContext?: AuditContext,
+  ): Promise<void> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.passwordHash) {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+    if (user.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException('Account is not active');
+    }
+    const valid = await argon2.verify(user.passwordHash, currentPassword);
+    if (!valid) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+    if (currentPassword === newPassword) {
+      throw new BadRequestException('New password must be different from the current password');
+    }
+    const passwordHash = await argon2.hash(newPassword);
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash,
+        refreshTokenHash: null,
+      },
+    });
+
+    await this.audit.log({
+      actor: { id: user.id, email: user.email, role: user.role },
+      action: 'auth.password_changed',
+      entity: 'User',
+      entityId: user.id,
+      ipAddress: auditContext?.ipAddress ?? null,
+      userAgent: auditContext?.userAgent ?? null,
+    });
+  }
+
+  /**
    * Forgot password: respuesta siempre 200 para no revelar si el email existe.
    * Si usuario existe y ACTIVE, genera token (solo hash en BD), expiración, y envía link por mail (mock).
    */
@@ -298,7 +341,7 @@ export class AuthService {
    * Reset password: valida token (hash + expiración), actualiza passwordHash con Argon2,
    * limpia resetTokenHash, resetTokenExpiresAt y refreshTokenHash.
    */
-  async resetPassword(token: string, newPassword: string): Promise<void> {
+  async resetPassword(token: string, newPassword: string, auditContext?: AuditContext): Promise<void> {
     const colonIndex = token.indexOf(':');
     if (colonIndex <= 0 || colonIndex >= token.length - 1) {
       throw new BadRequestException('Invalid or expired reset token');
@@ -333,6 +376,19 @@ export class AuthService {
         resetTokenExpiresAt: null,
         refreshTokenHash: null,
       },
+    });
+
+    await this.audit.log({
+      actor: {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+      },
+      action: 'auth.password_reset',
+      entity: 'User',
+      entityId: user.id,
+      ipAddress: auditContext?.ipAddress ?? null,
+      userAgent: auditContext?.userAgent ?? null,
     });
   }
 }

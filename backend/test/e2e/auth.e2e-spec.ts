@@ -229,4 +229,110 @@ describe('Auth (e2e)', () => {
       expect(cookieStr).toContain('auth_csrf_token=');
     });
   });
+
+  describe('PATCH /auth/password', () => {
+    it('sin token → 401', async () => {
+      await request(app.getHttpServer())
+        .patch('/auth/password')
+        .send({ currentPassword: 'Old1!Pass', newPassword: 'New1!Pass' })
+        .expect(401);
+    });
+
+    it('contraseña actual incorrecta → 401', async () => {
+      await createUserInDb(prisma, {
+        email: 'chpwd@test.com',
+        password: 'Current1!Pass',
+        role: Role.USER,
+      });
+      const { accessToken } = await loginUser(app.getHttpServer(), 'chpwd@test.com', 'Current1!Pass');
+
+      await request(app.getHttpServer())
+        .patch('/auth/password')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ currentPassword: 'Wrong1!Pass', newPassword: 'New1!Pass' })
+        .expect(401);
+    });
+
+    it('contraseña nueva igual a la actual → 400', async () => {
+      await createUserInDb(prisma, {
+        email: 'chpwd2@test.com',
+        password: 'Same1!Pass',
+        role: Role.USER,
+      });
+      const { accessToken } = await loginUser(app.getHttpServer(), 'chpwd2@test.com', 'Same1!Pass');
+
+      await request(app.getHttpServer())
+        .patch('/auth/password')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ currentPassword: 'Same1!Pass', newPassword: 'Same1!Pass' })
+        .expect(400);
+    });
+
+    it('contraseña nueva débil (sin símbolo) → 400', async () => {
+      await createUserInDb(prisma, {
+        email: 'chpwd3@test.com',
+        password: 'Current1!Pass',
+        role: Role.USER,
+      });
+      const { accessToken } = await loginUser(app.getHttpServer(), 'chpwd3@test.com', 'Current1!Pass');
+
+      await request(app.getHttpServer())
+        .patch('/auth/password')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ currentPassword: 'Current1!Pass', newPassword: 'weakpassword' })
+        .expect(400);
+    });
+
+    it('cambio correcto → 200 e invalida refresh token', async () => {
+      await createUserInDb(prisma, {
+        email: 'chpwd4@test.com',
+        password: 'Current1!Pass',
+        role: Role.USER,
+      });
+      const { accessToken, refreshToken } = await loginUser(
+        app.getHttpServer(),
+        'chpwd4@test.com',
+        'Current1!Pass',
+      );
+
+      await request(app.getHttpServer())
+        .patch('/auth/password')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ currentPassword: 'Current1!Pass', newPassword: 'New1!Pass#X' })
+        .expect(200);
+
+      // El refresh token anterior ya no es válido
+      await request(app.getHttpServer())
+        .post('/auth/refresh')
+        .send({ refreshToken })
+        .expect(401);
+    });
+
+    it('tras cambio de contraseña se puede login con la nueva', async () => {
+      await createUserInDb(prisma, {
+        email: 'chpwd5@test.com',
+        password: 'Current1!Pass',
+        role: Role.USER,
+      });
+      const { accessToken } = await loginUser(app.getHttpServer(), 'chpwd5@test.com', 'Current1!Pass');
+
+      await request(app.getHttpServer())
+        .patch('/auth/password')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ currentPassword: 'Current1!Pass', newPassword: 'New1!Pass#X' })
+        .expect(200);
+
+      // Login con la nueva contraseña funciona
+      await request(app.getHttpServer())
+        .post('/auth/login')
+        .send({ email: 'chpwd5@test.com', password: 'New1!Pass#X' })
+        .expect(201);
+
+      // Login con la contraseña vieja falla
+      await request(app.getHttpServer())
+        .post('/auth/login')
+        .send({ email: 'chpwd5@test.com', password: 'Current1!Pass' })
+        .expect(401);
+    });
+  });
 });

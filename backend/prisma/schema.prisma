@@ -14,6 +14,12 @@ enum Role {
   USER
 }
 
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
 // ──────────────────────────────────────────────
 // Reactor domain enums
 // ──────────────────────────────────────────────
@@ -59,6 +65,54 @@ enum UserStatus {
   SUSPENDED
 }
 
+enum OperationalAlertType {
+  CONFIG_RETRY_EXHAUSTED
+  DEVICE_UNAUTHORIZED
+  CONFIG_REJECTED
+  MAC_CONFLICT
+}
+
+enum OperationalAlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum OtaDeployStatus {
+  PENDING
+  DOWNLOADING
+  VERIFYING
+  APPLYING
+  SUCCESS
+  ERROR
+  SKIPPED
+}
+
+/// Organización / cliente que agrupa usuarios y dispositivos.
+/// SUPERADMIN users tienen tenantId = null (acceso global).
+model Tenant {
+  id     String       @id @default(cuid())
+  /// Nombre legible (ej: "Planta Monterrey").
+  name   String
+  /// Identificador URL-safe único (ej: "planta-monterrey"). Usado en MQTT ACLs y rutas.
+  slug   String       @unique
+  status TenantStatus @default(ACTIVE)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt    @map("updated_at")
+
+  users              User[]
+  devices            Device[]
+  recipes            ReactorRecipe[]
+  lots               ReactorLot[]
+  operationalAlerts  OperationalAlert[]
+  auditLogs          AuditLog[]
+
+  @@index([status])
+  @@map("tenants")
+}
+
 model User {
   id           String      @id @default(cuid())
   email        String      @unique
@@ -67,6 +121,7 @@ model User {
   lastName     String?     @map("last_name")
   role         Role        @default(USER)
   status       UserStatus  @default(ACTIVE)
+  /// Null para SUPERADMIN (global). Requerido para ADMIN, OPERATOR, USER.
   tenantId     String?     @map("tenant_id")
 
   lastLoginAt     DateTime? @map("last_login_at")
@@ -77,6 +132,8 @@ model User {
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id])
 
   @@index([tenantId])
   @@index([status])
@@ -103,10 +160,15 @@ model ReactorRecipe {
   inactivationDurationMin Int      @map("inactivation_duration_min")
   createdAt               DateTime @default(now()) @map("created_at")
 
+  /// Tenant propietario. Null = receta global (solo visible para SUPERADMIN).
+  tenantId String? @map("tenant_id")
+  tenant   Tenant? @relation(fields: [tenantId], references: [id])
+
   lots ReactorLot[]
 
   @@index([baseId])
   @@index([isLatest])
+  @@index([tenantId])
   @@map("reactor_recipes")
 }
 
@@ -119,11 +181,16 @@ model ReactorLot {
   notes       String?
   createdAt   DateTime  @default(now()) @map("created_at")
 
+  /// Desnormalizado desde recipe.tenantId para consultas directas eficientes.
+  tenantId String? @map("tenant_id")
+  tenant   Tenant? @relation(fields: [tenantId], references: [id])
+
   recipe    ReactorRecipe      @relation(fields: [recipeId], references: [id])
   telemetry TelemetryReading[]
   alarms    ReactorAlarm[]
 
   @@index([status])
+  @@index([tenantId])
   @@map("reactor_lots")
 }
 
@@ -183,6 +250,10 @@ model Device {
   deviceId String @unique @map("device_id")
   label    String?
 
+  /// Tenant propietario. Null = dispositivo sin asignar (solo visible para SUPERADMIN).
+  tenantId String? @map("tenant_id")
+  tenant   Tenant? @relation(fields: [tenantId], references: [id])
+
   // ── Identidad física ─────────────────────────────────────────────────────────
   /// MAC address del ESP32 para detección de conflictos de hardware (no garantía de seguridad).
   macAddress String? @unique @map("mac_address")
@@ -219,8 +290,20 @@ model Device {
 
   // ── Seguridad ────────────────────────────────────────────────────────────────
   isAllowed    Boolean @default(false) @map("is_allowed")
-  /// Hash argon2 del MQTT password. Nullable: se implementa en Sprint 2 con plugin MQTT.
+  /// Hash argon2 del MQTT password. Nullable: sin credenciales asignadas aún.
   deviceSecret String? @map("device_secret")
+  deviceSecretUpdatedAt DateTime? @map("device_secret_updated_at")
+
+  // ── Provisioning ─────────────────────────────────────────────────────────────
+  /// SHA256 del código de provisioning de un solo uso.
+  /// Null si no hay código activo. El código nunca se almacena en claro.
+  provisioningCodeHash      String?   @map("provisioning_code_hash")
+  /// Fecha de expiración del código activo.
+  provisioningCodeExpiresAt DateTime? @map("provisioning_code_expires_at")
+  /// MAC address del ESP32 vinculado a este código (MAC binding, F3-B).
+  /// Si está establecido, el dispositivo debe presentar exactamente este MAC al provisionar.
+  /// Null = sin restricción de MAC (útil para primer provisioning sin heartbeat previo).
+  provisioningBoundMac String? @map("provisioning_bound_mac")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -231,6 +314,7 @@ model Device {
 
   @@index([lastSeenAt])
   @@index([status])
+  @@index([tenantId])
   @@map("devices")
 }
 
@@ -251,9 +335,42 @@ model AuditLog {
   metadata   Json?
   createdAt  DateTime @default(now()) @map("created_at")
 
+  /// Tenant del actor. Null para acciones de SUPERADMIN.
+  tenantId String? @map("tenant_id")
+  tenant   Tenant? @relation(fields: [tenantId], references: [id])
+
   @@index([actorId, createdAt])
   @@index([entity, entityId])
+  @@index([tenantId, createdAt])
   @@map("audit_logs")
+}
+
+model OperationalAlert {
+  id        String                   @id @default(cuid())
+  type      OperationalAlertType
+  severity  OperationalAlertSeverity
+  message   String
+  entity    String?
+  entityId  String?   @map("entity_id")
+  occurrences Int     @default(1)
+  firstSeenAt DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at")
+  resolvedAt  DateTime? @map("resolved_at")
+  resolvedById    String? @map("resolved_by_id")
+  resolvedByEmail String? @map("resolved_by_email")
+  resolvedByRole  String? @map("resolved_by_role")
+  metadata   Json?
+
+  /// Tenant del dispositivo que generó la alerta. Null = alerta global/sin asignar.
+  tenantId String? @map("tenant_id")
+  tenant   Tenant? @relation(fields: [tenantId], references: [id])
+
+  @@index([type, resolvedAt])
+  @@index([severity, resolvedAt])
+  @@index([entity, entityId])
+  @@index([lastSeenAt])
+  @@index([tenantId, resolvedAt])
+  @@map("operational_alerts")
 }
 
 /// Configuración operacional del dispositivo.
@@ -270,8 +387,21 @@ model DeviceConfig {
   tempRangeMax Float @default(150.0) @map("temp_range_max")
   pumpMlPerStep Float @default(0.125) @map("pump_ml_per_step")
 
+  // ── Límites de validación de sensores ────────────────────────────────────────
+  /// Rango válido del sensor de pH. Lecturas fuera de este rango se descartan.
+  sensorPhMin  Float @default(0.0)  @map("sensor_ph_min")
+  sensorPhMax  Float @default(14.0) @map("sensor_ph_max")
+
   // ── Operación ────────────────────────────────────────────────────────────────
   telemetryIntervalMs Int @default(10000) @map("telemetry_interval_ms")
+
+  /// Política de sensores: REQUIRED (prod) | COMMISSIONING (banco/demo sin sensores).
+  /// Por dispositivo — no por usuario. Default fail-closed.
+  sensorMode    String @default("REQUIRED") @map("sensor_mode")
+  /// Ticks de telemetría en PRECHECK antes de PREHEAT (1–30).
+  precheckTicks Int    @default(3)          @map("precheck_ticks")
+  /// true = GPIO LOW enciende relé (módulos opto clásicos). false = HIGH (Waveshare Relay-6CH).
+  relaysActiveLow Boolean @default(false) @map("relays_active_low")
 
   // ── Seguridad operacional ─────────────────────────────────────────────────────
   safetyTempMaxC    Float @default(95.0) @map("safety_temp_max_c")
@@ -299,6 +429,9 @@ model FirmwareRelease {
   id          String @id @default(cuid())
   /// Versión semver (ej: "1.2.0"). Única en el sistema.
   version     String @unique
+  /// Versión como entero para comparación en firmware: major*10000 + minor*100 + patch.
+  /// Usado por el ESP32 para anti-downgrade.
+  versionInt  Int    @map("version_int")
   description String?
 
   // ── Archivo ───────────────────────────────────────────────────────────────────
@@ -322,6 +455,35 @@ model FirmwareRelease {
   createdBy String?  @map("created_by")
 
   assignedDevices Device[]
+  deployments     OtaDeployment[]
 
   @@map("firmware_releases")
+}
+
+/// Registro de un despliegue OTA a un dispositivo específico.
+/// Incluye el token de descarga (hasheado) y el estado del proceso.
+model OtaDeployment {
+  id         String @id @default(cuid())
+  firmwareId String @map("firmware_id")
+  firmware   FirmwareRelease @relation(fields: [firmwareId], references: [id])
+  deviceId   String @map("device_id")
+
+  /// ID único del update — incluido en el trigger MQTT y en los ACKs del device.
+  updateId   String @unique @map("update_id") @default(cuid())
+
+  /// SHA256 del token de descarga. El token en claro solo se devuelve al deployer.
+  /// El device lo usa en la URL de descarga: GET /ota/download/{token}
+  downloadTokenHash String   @map("download_token_hash")
+  tokenExpiresAt    DateTime @map("token_expires_at")
+
+  status      OtaDeployStatus @default(PENDING)
+  /// Mensaje adicional del device (ej: razón de error).
+  detail      String?
+
+  deployedAt  DateTime  @default(now()) @map("deployed_at")
+  completedAt DateTime? @map("completed_at")
+
+  @@index([deviceId])
+  @@index([status])
+  @@map("ota_deployments")
 }

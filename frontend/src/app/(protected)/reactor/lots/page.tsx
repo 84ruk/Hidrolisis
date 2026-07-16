@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Spinner } from '@/components/ui/Spinner';
 import { Alert } from '@/components/ui/Alert';
 import { Modal } from '@/components/ui/Modal';
-import { getLots, getRecipes, createLot, type Lot, type Recipe } from '@/lib/reactor';
+import { getLots, getRecipes, createLot, type Lot, type LotStatus, type Recipe } from '@/lib/reactor';
 import { useToast } from '@/context/ToastContext';
 import { useAuth } from '@/hooks/useAuth';
 import { canOperateReactor } from '@/lib/roles';
@@ -20,8 +20,13 @@ const STATUS_VARIANT: Record<string, 'default' | 'success' | 'warning' | 'destru
   IDLE: 'default', RUNNING: 'warning', COMPLETED: 'success', ABORTED: 'destructive',
 };
 
+const PAGE_LIMIT = 20;
+
 export default function LotsPage() {
   const [lots, setLots] = useState<Lot[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [statusFilter, setStatusFilter] = useState<LotStatus | ''>('');
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -33,20 +38,48 @@ export default function LotsPage() {
   const { user } = useAuth();
   const canManage = user ? canOperateReactor(user.role) : false;
 
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+
+  const loadLots = useCallback(async (p: number, status: LotStatus | '') => {
+    setLoading(true);
+    const result = await getLots({
+      page: p,
+      limit: PAGE_LIMIT,
+      status: status || undefined,
+    });
+    if ('error' in result) {
+      setFetchError('Error al cargar los lotes');
+    } else {
+      setLots(result.data.data);
+      setTotal(result.data.total);
+    }
+    setLoading(false);
+  }, []);
+
   useEffect(() => {
-    async function load() {
-      const [lotsRes, recipesRes] = await Promise.all([getLots(), getRecipes()]);
-      if ('error' in lotsRes || 'error' in recipesRes) {
-        setFetchError('Error al cargar los datos');
+    async function loadInitial() {
+      const [recipesRes] = await Promise.all([getRecipes(), loadLots(1, '')]);
+      if ('error' in recipesRes) {
+        setFetchError('Error al cargar las recetas');
       } else {
-        setLots(lotsRes.data);
         setRecipes(recipesRes.data);
         if (recipesRes.data.length > 0) setSelectedRecipeId(recipesRes.data[0].id);
       }
-      setLoading(false);
     }
-    load();
+    void loadInitial();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  function handleStatusFilter(value: LotStatus | '') {
+    setStatusFilter(value);
+    setPage(1);
+    void loadLots(1, value);
+  }
+
+  function handlePageChange(newPage: number) {
+    setPage(newPage);
+    void loadLots(newPage, statusFilter);
+  }
 
   async function handleCreate() {
     if (!canManage) {
@@ -59,16 +92,14 @@ export default function LotsPage() {
     if ('error' in result) {
       toastError(result.error.message);
     } else {
-      setLots((prev) => [result.data, ...prev]);
+      success('Lote creado');
       setShowModal(false);
       setNotes('');
-      success('Lote creado');
+      // Reload first page to show the new lot
+      setPage(1);
+      void loadLots(1, statusFilter);
     }
     setCreating(false);
-  }
-
-  if (loading) {
-    return <div className="flex min-h-[60vh] items-center justify-center"><Spinner className="h-8 w-8" /></div>;
   }
 
   return (
@@ -76,7 +107,9 @@ export default function LotsPage() {
       <div className="mb-6 flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Lotes de proceso</h1>
-          <p className="text-sm text-slate-500">{lots.length} lote{lots.length !== 1 ? 's' : ''} registrados</p>
+          <p className="text-sm text-slate-500">
+            {total} lote{total !== 1 ? 's' : ''} registrados
+          </p>
         </div>
         <div className="flex gap-2">
           <Link href="/reactor"><Button variant="outline" size="sm">← Dashboard</Button></Link>
@@ -94,44 +127,102 @@ export default function LotsPage() {
 
       {fetchError && <Alert variant="error" className="mb-4">{fetchError}</Alert>}
       {recipes.length === 0 && !loading && (
-        <Alert variant="warning" className="mb-4">No hay recetas disponibles. Crea una receta antes de iniciar un lote.</Alert>
+        <Alert variant="warning" className="mb-4">
+          No hay recetas disponibles. Crea una receta antes de iniciar un lote.
+        </Alert>
       )}
 
-      <div className="grid gap-3">
-        {lots.length === 0 && (
-          <Card><CardContent><p className="py-6 text-center text-sm text-slate-400">Sin lotes todavía</p></CardContent></Card>
-        )}
-        {lots.map((lot) => (
-          <Link key={lot.id} href={`/reactor/lots/${lot.id}`} className="group">
-            <Card className="transition-shadow group-hover:shadow-md">
-              <CardContent className="flex items-center justify-between gap-4 py-4">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <Badge variant={STATUS_VARIANT[lot.status]}>{STATUS_LABELS[lot.status]}</Badge>
-                    <span className="text-sm font-medium text-slate-700 truncate">
-                      {lot.recipe.name} v{lot.recipe.version}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Creado {new Date(lot.createdAt).toLocaleString('es-MX')}
-                    {lot.startedAt && ` · Iniciado ${new Date(lot.startedAt).toLocaleString('es-MX')}`}
-                  </p>
-                  {lot.notes && <p className="mt-1 text-xs text-slate-500 truncate">{lot.notes}</p>}
-                </div>
-                <span className="text-slate-300 group-hover:text-slate-500">→</span>
-              </CardContent>
-            </Card>
-          </Link>
+      {/* Filtro de estado */}
+      <div className="mb-4 flex items-center gap-2">
+        <span className="text-sm text-slate-500">Estado:</span>
+        {(['', 'IDLE', 'RUNNING', 'COMPLETED', 'ABORTED'] as const).map((s) => (
+          <button
+            key={s}
+            onClick={() => handleStatusFilter(s as LotStatus | '')}
+            className={[
+              'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+              statusFilter === s
+                ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200',
+            ].join(' ')}
+          >
+            {s === '' ? 'Todos' : STATUS_LABELS[s]}
+          </button>
         ))}
       </div>
 
+      {loading ? (
+        <div className="flex min-h-[40vh] items-center justify-center">
+          <Spinner className="h-8 w-8" />
+        </div>
+      ) : (
+        <>
+          <div className="grid gap-3">
+            {lots.length === 0 && (
+              <Card>
+                <CardContent>
+                  <p className="py-6 text-center text-sm text-slate-400">
+                    {statusFilter ? `Sin lotes con estado "${STATUS_LABELS[statusFilter]}"` : 'Sin lotes todavía'}
+                  </p>
+                </CardContent>
+              </Card>
+            )}
+            {lots.map((lot) => (
+              <Link key={lot.id} href={`/reactor/lots/${lot.id}`} className="group">
+                <Card className="transition-shadow group-hover:shadow-md">
+                  <CardContent className="flex items-center justify-between gap-4 py-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <Badge variant={STATUS_VARIANT[lot.status]}>{STATUS_LABELS[lot.status]}</Badge>
+                        <span className="text-sm font-medium text-slate-700 truncate">
+                          {lot.recipe.name} v{lot.recipe.version}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-400">
+                        Creado {new Date(lot.createdAt).toLocaleString('es-MX')}
+                        {lot.startedAt && ` · Iniciado ${new Date(lot.startedAt).toLocaleString('es-MX')}`}
+                      </p>
+                      {lot.notes && <p className="mt-1 text-xs text-slate-500 truncate">{lot.notes}</p>}
+                    </div>
+                    <span className="text-slate-300 group-hover:text-slate-500">→</span>
+                  </CardContent>
+                </Card>
+              </Link>
+            ))}
+          </div>
+
+          {/* Paginación */}
+          {totalPages > 1 && (
+            <div className="mt-4 flex items-center justify-between">
+              <p className="text-sm text-slate-500">
+                Página {page} de {totalPages} · {total} lotes
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 1}
+                  onClick={() => handlePageChange(page - 1)}
+                >
+                  ← Anterior
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page >= totalPages}
+                  onClick={() => handlePageChange(page + 1)}
+                >
+                  Siguiente →
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
       {/* Modal nuevo lote */}
       {canManage && (
-        <Modal
-          open={showModal}
-          onClose={() => setShowModal(false)}
-          title="Nuevo lote"
-        >
+        <Modal open={showModal} onClose={() => setShowModal(false)} title="Nuevo lote">
           <div className="space-y-4">
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700">Receta</label>
@@ -158,8 +249,12 @@ export default function LotsPage() {
               />
             </div>
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setShowModal(false)} disabled={creating}>Cancelar</Button>
-              <Button onClick={handleCreate} isLoading={creating} disabled={!selectedRecipeId}>Crear lote</Button>
+              <Button variant="outline" onClick={() => setShowModal(false)} disabled={creating}>
+                Cancelar
+              </Button>
+              <Button onClick={handleCreate} isLoading={creating} disabled={!selectedRecipeId}>
+                Crear lote
+              </Button>
             </div>
           </div>
         </Modal>

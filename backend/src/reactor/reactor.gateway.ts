@@ -1,5 +1,10 @@
 import { Logger } from '@nestjs/common';
 import { WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
+
+const wsOrigins = (process.env.WEBSOCKET_CORS_ORIGINS ?? 'http://localhost:3000,http://127.0.0.1:3000')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -7,15 +12,28 @@ import { UsersService } from '../users/users.service';
 import { UserStatus } from '@prisma/client';
 import { TokenPayload } from '../auth/interfaces/token-payload.interface';
 import { ACCESS_TOKEN_COOKIE } from '../auth/auth.cookies';
+import type { DeviceWithComputedStatus } from '../devices/devices.service';
+import {
+  DEVICE_UPDATE_EVENT,
+  DeviceUpdateReason,
+  buildDeviceUpdateEvent,
+  resolveClientWsRooms,
+  resolveDeviceUpdateEmitRooms,
+} from '../devices/device-update.types';
+import { DeviceUpdateVersionStore } from '../devices/device-update-version.store';
+import { resolveTenantWsEmitRooms } from '../common/utils/ws-tenant.utils';
+import {
+  ALARM_EVENT,
+  TELEMETRY_EVENT,
+} from '../common/utils/telemetry-alarm-ws.types';
 
 @WebSocketGateway({
-  cors: {
-    origin: ['http://localhost:3000', 'http://127.0.0.1:3000'],
-    credentials: true,
-  },
+  cors: { origin: wsOrigins, credentials: true },
 })
 export class ReactorGateway {
   private readonly logger = new Logger(ReactorGateway.name);
+
+  private readonly deviceUpdateVersions = new DeviceUpdateVersionStore();
 
   @WebSocketServer()
   private server!: Server;
@@ -44,6 +62,15 @@ export class ReactorGateway {
         throw new Error('Account is not active');
       }
 
+      const rooms = resolveClientWsRooms(user);
+      if (!rooms) {
+        throw new Error('User is not assigned to any tenant');
+      }
+
+      for (const room of rooms) {
+        await client.join(room);
+      }
+
       client.data.user = user;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unauthorized';
@@ -52,16 +79,35 @@ export class ReactorGateway {
     }
   }
 
-  emitTelemetry(reading: unknown): void {
-    this.server.emit('telemetry', reading);
+  emitTelemetry(reading: unknown, tenantId: string | null): void {
+    this.emitToTenantRooms(tenantId, TELEMETRY_EVENT, reading);
   }
 
-  emitAlarm(alarm: unknown): void {
-    this.server.emit('alarm', alarm);
+  emitAlarm(alarm: unknown, tenantId: string | null): void {
+    this.emitToTenantRooms(tenantId, ALARM_EVENT, alarm);
   }
 
-  emitDeviceUpdate(device: unknown): void {
-    this.server.emit('device:update', device);
+  private emitToTenantRooms(
+    tenantId: string | null,
+    event: string,
+    payload: unknown,
+  ): void {
+    for (const room of resolveTenantWsEmitRooms(tenantId)) {
+      this.server.to(room).emit(event, payload);
+    }
+  }
+
+  /**
+   * Emite envelope `device:update` a rooms por tenant (F2 + F3).
+   */
+  emitDeviceUpdate(device: DeviceWithComputedStatus, reason: DeviceUpdateReason): void {
+    const version = this.deviceUpdateVersions.next(device.deviceId);
+    const envelope = buildDeviceUpdateEvent(device, reason, version);
+    const rooms = resolveDeviceUpdateEmitRooms(device.tenantId);
+
+    for (const room of rooms) {
+      this.server.to(room).emit(DEVICE_UPDATE_EVENT, envelope);
+    }
   }
 
   private extractAccessToken(client: Socket): string | null {

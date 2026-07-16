@@ -2,7 +2,6 @@
 #include <Arduino.h>
 #include "../config.h"
 
-// ─── Estado del reactor ────────────────────────────────────────────────────────
 enum class ReactorState {
     IDLE,
     PRECHECK,
@@ -13,10 +12,14 @@ enum class ReactorState {
     COMPLETE,
 };
 
-/** Retorna el nombre de estado como string (coincide con el enum ReactorState del backend). */
 const char* reactorStateStr(ReactorState s);
 
-// ─── Parámetros de receta ──────────────────────────────────────────────────────
+/** REQUIRED = sensores obligatorios. COMMISSIONING = banco/demo sin sensores. */
+enum class SensorMode : uint8_t {
+    Required      = 0,
+    Commissioning = 1,
+};
+
 struct RecipeParams {
     float    targetTempC          = DEFAULT_TARGET_TEMP_C;
     float    pHMin                = DEFAULT_PH_MIN;
@@ -26,23 +29,13 @@ struct RecipeParams {
     uint32_t inactivationDurMin   = DEFAULT_INACTIVATION_MIN;
 };
 
-// Forward declarations para evitar includes circulares
 class Heater;
 class DosingPump;
 
-// ─── Máquina de estados del reactor ───────────────────────────────────────────
 /**
- * Controla la secuencia de proceso:
- *   IDLE → PRECHECK → PREHEAT → STABILIZE → REACTION → INACTIVATION → COMPLETE
- *
- * Control de calentador: bang-bang con histéresis de ±0.5 °C.
- * Control de pH: pulso de bomba cuando pH < pHMin durante STABILIZE y REACTION.
- *
- * Uso:
- *   - begin(recipe)       — inicia proceso con parámetros de receta
- *   - update(t, pH, mqtt) — llamar cada ciclo de telemetría; retorna true si hubo cambio de estado
- *   - abort()             — parada ordenada → IDLE
- *   - emergencyStop()     — parada inmediata → IDLE
+ * Controla la secuencia de proceso.
+ * sensorMode COMMISSIONING: avanza fases y enciende calentador sin lecturas válidas
+ * (solo para puesta en marcha / demo; no usar en planta real).
  */
 class ReactorFSM {
 public:
@@ -53,8 +46,13 @@ public:
     void abort();
     void emergencyStop();
 
-    // Actualiza la FSM con las lecturas actuales de sensores.
-    // Retorna true si el estado cambió en este ciclo (→ publicar evento MQTT).
+    void setSensorMode(SensorMode mode) { _sensorMode = mode; }
+    void setPrecheckTicks(uint8_t ticks) {
+        _precheckTicksRequired = ticks < 1 ? 1 : (ticks > 30 ? 30 : ticks);
+    }
+
+    SensorMode sensorMode() const { return _sensorMode; }
+
     bool update(float tempC, float pH, bool mqttConnected);
 
     ReactorState       state()  const { return _state; }
@@ -65,12 +63,17 @@ private:
     DosingPump&  _pump;
     RecipeParams _recipe;
     ReactorState _state = ReactorState::IDLE;
+    SensorMode   _sensorMode = SensorMode::Required;
+    uint8_t      _precheckTicksRequired = 3;
 
     unsigned long _phaseEnteredAt              = 0;
     unsigned long _inactivationTempReachedAt   = 0;
     bool          _inactivationTempReached     = false;
     uint8_t       _precheckTicks               = 0;
+    uint8_t       _commissioningTicks           = 0;
+    bool          _commissioningPumpPulsed     = false;
 
     void enterState(ReactorState s);
     void controlHeater(float tempC, float targetTemp);
+    bool isCommissioning() const { return _sensorMode == SensorMode::Commissioning; }
 };

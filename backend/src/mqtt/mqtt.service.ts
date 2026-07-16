@@ -3,6 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import * as mqtt from 'mqtt';
 import { PrismaService } from '../prisma/prisma.service';
+import { AlertsService } from '../alerts/alerts.service';
+import { OperationalAlertSeverity, OperationalAlertType } from '@prisma/client';
 import {
   MQTT_EVENTS,
   TelemetryPayload,
@@ -10,6 +12,8 @@ import {
   EventPayload,
   HeartbeatPayload,
   ConfigAckPayload,
+  CredentialsAckPayload,
+  OtaStatusPayload,
 } from './mqtt.types';
 
 export interface PublishOptions {
@@ -26,13 +30,14 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private readonly rateLimits = new Map<string, number>();
 
   /** Cache de allowlist para evitar hits constantes a DB. */
-  private readonly deviceAllowCache = new Map<string, { allowed: boolean; checkedAt: number }>();
+  private readonly deviceAllowCache = new Map<string, { allowed: boolean; hasSecret: boolean; checkedAt: number }>();
   private readonly deviceAllowTtlMs = 10_000;
 
   constructor(
     private readonly config: ConfigService,
     private readonly events: EventEmitter2,
     private readonly prisma: PrismaService,
+    private readonly alerts: AlertsService,
   ) {}
 
   onModuleInit(): void {
@@ -54,7 +59,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     });
 
     this.client.on('message', (topic, payload) => {
-      void this.handleMessage(topic, payload);
+      this.handleMessage(topic, payload).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.error(`Unhandled error processing MQTT message on topic "${topic}": ${msg}`);
+      });
     });
 
     this.client.on('error', (err) => {
@@ -91,8 +99,12 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     this.client.subscribe('reactor/+/alarm',     { qos: 1 });
     this.client.subscribe('reactor/+/event',     { qos: 1 });
     // Gestión de dispositivos
-    this.client.subscribe('reactor/+/heartbeat',  { qos: 0 });
-    this.client.subscribe('reactor/+/config/ack', { qos: 1 });
+    this.client.subscribe('reactor/+/heartbeat',         { qos: 0 });
+    this.client.subscribe('reactor/+/config/ack',        { qos: 1 });
+    // Rotación de credenciales (F4-B)
+    this.client.subscribe('reactor/+/credentials/ack',   { qos: 1 });
+    // Status OTA del device (F6-A/B)
+    this.client.subscribe('reactor/+/ota/status',        { qos: 1 });
   }
 
   /**
@@ -159,12 +171,59 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     } else if (topic.endsWith('/heartbeat')) {
       if (this.isRateLimited(`heartbeat:${deviceId}`, 5_000)) return;
       if (!this.isValidHeartbeatPayload(data)) return;
+      if (!(await this.isHeartbeatAllowed(deviceId))) return;
       this.events.emit(MQTT_EVENTS.HEARTBEAT, { deviceId, ...data } as HeartbeatPayload);
 
     } else if (topic.endsWith('/config/ack')) {
       if (!(await this.isDeviceAllowed(deviceId))) return;
       if (!this.isValidConfigAckPayload(data)) return;
       this.events.emit(MQTT_EVENTS.CONFIG_ACK, { deviceId, ...data } as ConfigAckPayload);
+
+    } else if (topic.endsWith('/credentials/ack')) {
+      if (!(await this.isDeviceAllowed(deviceId))) return;
+      if (!this.isValidCredentialsAckPayload(data)) return;
+      this.events.emit(MQTT_EVENTS.CREDENTIALS_ACK, { deviceId, ...data } as CredentialsAckPayload);
+
+    } else if (topic.endsWith('/ota/status')) {
+      if (!(await this.isDeviceAllowed(deviceId))) return;
+      if (!this.isValidOtaStatusPayload(data)) return;
+      this.events.emit(MQTT_EVENTS.OTA_STATUS, { deviceId, ...data } as OtaStatusPayload);
+    }
+  }
+
+  private getRequireDeviceSecret(): boolean {
+    return Boolean(this.config.get<boolean>('REQUIRE_DEVICE_SECRET'));
+  }
+
+  /**
+   * Heartbeat allowlist (F2): el device debe existir y estar permitido.
+   * No auto-registra devices desconocidos ni eleva alertas operativas por ruido.
+   */
+  private async isHeartbeatAllowed(deviceId: string): Promise<boolean> {
+    try {
+      const device = await this.prisma.device.findUnique({
+        where: { deviceId },
+        select: { isAllowed: true, deviceSecret: true },
+      });
+
+      if (!device) {
+        this.logger.warn(
+          `Heartbeat from unknown device ${deviceId} ignored — device must be pre-registered`,
+        );
+        return false;
+      }
+
+      const requireSecret = this.getRequireDeviceSecret();
+      const allowed = Boolean(device.isAllowed) && (!requireSecret || Boolean(device.deviceSecret));
+      if (!allowed) {
+        const reason = !device.isAllowed ? 'not_allowed' : 'missing_secret';
+        this.logger.warn(`Heartbeat from non-allowed device ${deviceId} ignored (${reason})`);
+      }
+      return allowed;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'unknown error';
+      this.logger.error(`Heartbeat allowlist check failed for ${deviceId}: ${message}`);
+      return false;
     }
   }
 
@@ -175,15 +234,31 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       return cached.allowed;
     }
 
+    const requireSecret = this.getRequireDeviceSecret();
+
     try {
       const device = await this.prisma.device.findUnique({
         where: { deviceId },
-        select: { isAllowed: true },
+        select: { isAllowed: true, deviceSecret: true },
       });
-      const allowed = Boolean(device?.isAllowed);
-      this.deviceAllowCache.set(deviceId, { allowed, checkedAt: now });
+      const hasSecret = Boolean(device?.deviceSecret);
+      const allowed = Boolean(device?.isAllowed) && (!requireSecret || hasSecret);
+      this.deviceAllowCache.set(deviceId, { allowed, hasSecret, checkedAt: now });
       if (!allowed) {
-        this.logger.warn(`Message from non-allowed device ${deviceId} ignored`);
+        const reason = !device
+          ? 'unknown_device'
+          : !device.isAllowed
+            ? 'not_allowed'
+            : 'missing_secret';
+        this.logger.warn(`Message from non-allowed device ${deviceId} ignored (${reason})`);
+        await this.alerts.raise({
+          type: OperationalAlertType.DEVICE_UNAUTHORIZED,
+          severity: OperationalAlertSeverity.HIGH,
+          message: `Unauthorized device message from ${deviceId}`,
+          entity: 'Device',
+          entityId: deviceId,
+          metadata: { reason, requireSecret },
+        });
       }
       return allowed;
     } catch (err) {
@@ -229,6 +304,36 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     }
     if (data['configHash'] !== undefined && typeof data['configHash'] !== 'string') {
       this.logger.warn('Config ACK payload invalid configHash');
+      return false;
+    }
+    return true;
+  }
+
+  private isValidCredentialsAckPayload(data: Record<string, unknown>): boolean {
+    if (!this.isValidTimestamp(data['timestamp'])) return false;
+    if (typeof data['rotationId'] !== 'string' || !data['rotationId']) {
+      this.logger.warn('Credentials ACK payload missing rotationId');
+      return false;
+    }
+    if (data['status'] !== 'saved' && data['status'] !== 'error') {
+      this.logger.warn('Credentials ACK payload invalid status');
+      return false;
+    }
+    return true;
+  }
+
+  private isValidOtaStatusPayload(data: Record<string, unknown>): boolean {
+    if (typeof data['updateId'] !== 'string' || !data['updateId']) {
+      this.logger.warn('OTA status payload missing updateId');
+      return false;
+    }
+    if (typeof data['status'] !== 'string' || !data['status']) {
+      this.logger.warn('OTA status payload missing status');
+      return false;
+    }
+    const validStatuses = ['downloading', 'verifying', 'applying', 'rebooting', 'success', 'error', 'skipped'];
+    if (!validStatuses.includes((data['status'] as string).toLowerCase())) {
+      this.logger.warn(`OTA status payload invalid status: ${data['status']}`);
       return false;
     }
     return true;

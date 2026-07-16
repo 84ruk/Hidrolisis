@@ -48,7 +48,7 @@ export default function ReactorDashboardPage() {
     const [telRes, alarmRes, lotsRes] = await Promise.all([
       getTelemetry({ deviceId, limit: 60 }),
       getAlarms(deviceId),
-      getLots(),
+      getLots({ status: 'RUNNING', limit: 100 }),
     ]);
     if ('error' in telRes || 'error' in alarmRes) {
       setFetchError('No se pudo cargar la telemetría. ¿Está el backend corriendo?');
@@ -60,7 +60,7 @@ export default function ReactorDashboardPage() {
       setServerAlarms(alarmRes.data);
     }
     if (!('error' in lotsRes)) {
-      setRunningLots(lotsRes.data.filter((l) => l.status === 'RUNNING'));
+      setRunningLots(lotsRes.data.data);
     }
     setLoading(false);
     setInitialSyncKey((k) => k + 1);
@@ -101,7 +101,7 @@ export default function ReactorDashboardPage() {
   if (loading && initialReadings.length === 0) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
-        <Spinner className="h-8 w-8" />
+        <Spinner className="h-8 w-8 text-[var(--accent)]" />
       </div>
     );
   }
@@ -110,115 +110,133 @@ export default function ReactorDashboardPage() {
   const currentDeviceId = devices.includes(selectedDeviceId) ? selectedDeviceId : deviceOptions[0];
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-      {/* Header + selector de reactor */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4">
+      {/* ── Header ── */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-sm font-medium text-[var(--accent)]">
+            Sistema de control
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-[var(--foreground)]">
+            Reactor · Dashboard
+          </h1>
+        </div>
+
+        {/* Selector de reactor + acciones */}
         <div className="flex flex-wrap items-center gap-3">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">Reactor · Dashboard</h1>
-            <p className="text-sm text-slate-500">Estado en tiempo real por reactor</p>
-          </div>
           <div className="flex items-center gap-2">
-            <label htmlFor="reactor-select" className="text-sm font-medium text-slate-600">
-              Reactor:
+            <label
+              htmlFor="reactor-select"
+              className="text-sm font-medium text-[var(--foreground-muted)]"
+            >
+              Reactor
             </label>
             <select
               id="reactor-select"
               value={currentDeviceId}
               onChange={(e) => setSelectedDeviceId(e.target.value)}
-              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="border border-[var(--card-border-strong)] bg-[var(--surface-raised)] px-3 py-1.5 text-sm font-medium shadow-sm transition-shadow text-[var(--foreground)]"
+              style={{ borderRadius: 'var(--radius)' }}
             >
               {deviceOptions.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
+                <option key={id} value={id}>{id}</option>
               ))}
             </select>
           </div>
-        </div>
-        <div className="flex gap-2">
-          <Link href="/reactor/recipes">
-            <Button variant="outline" size="sm">Recetas</Button>
-          </Link>
-          <Link href="/reactor/lots">
-            <Button variant="outline" size="sm">Lotes</Button>
-          </Link>
+
+          <div className="flex gap-2">
+            <Link href="/reactor/recipes">
+              <Button variant="outline" size="sm">Recetas</Button>
+            </Link>
+            <Link href="/reactor/lots">
+              <Button variant="outline" size="sm">Lotes</Button>
+            </Link>
+          </div>
         </div>
       </div>
 
-      {fetchError && (
-        <Alert variant="warning" className="mb-4">{fetchError}</Alert>
-      )}
-
-      {/* Lote en curso: indica si hay proceso activo */}
+      {/* ── Alertas de sistema ── */}
+      {fetchError && <Alert variant="warning">{fetchError}</Alert>}
       {runningLots.length > 0 && (
-        <Alert variant="info" className="mb-4">
-          <span className="font-medium">Lote(s) en curso:</span>{' '}
+        <Alert variant="info">
+          <span className="font-semibold">Lote(s) en curso:</span>{' '}
           {runningLots.map((lot) => (
             <Link
               key={lot.id}
               href={`/reactor/lots/${lot.id}`}
-              className="ml-1 underline after:content-[','] last:after:content-['']"
+              className="ml-1 underline decoration-[var(--accent)] underline-offset-2 after:content-[','] last:after:content-['']"
             >
               {lot.recipe?.name ?? lot.id}
             </Link>
           ))}
           {' — '}
-          <Link href="/reactor/lots" className="underline">Ver todos</Link>
+          <Link href="/reactor/lots" className="underline decoration-[var(--accent)] underline-offset-2">
+            Ver todos
+          </Link>
         </Alert>
       )}
 
-      {/* Estado en tiempo real del reactor seleccionado */}
-      <section className="mb-6">
-        <ReactorStatus latest={latest} connected={connected} />
-      </section>
+      {/* ── Estado en tiempo real ── */}
+      <ReactorStatus latest={latest} connected={connected} />
 
-      {/* Comandos */}
-      <Card className="mb-6">
+      {/* ── Comandos ── */}
+      <Card>
         <CardHeader>
-          <CardTitle>Comandos</CardTitle>
+          <CardTitle>Comandos operativos</CardTitle>
         </CardHeader>
         <CardContent>
-          <CommandPanel deviceId={currentDeviceId} disabled={!canManage} />
+          <CommandPanel
+            deviceId={currentDeviceId}
+            disabled={!canManage}
+            reactorState={latest?.reactorState}
+          />
+          {canManage && latest?.reactorState && latest.reactorState !== 'IDLE' && latest.reactorState !== 'COMPLETE' && (
+            <p className="mt-3 text-sm text-[var(--foreground-muted)]">
+              Proceso en curso ({latest.reactorState}). Usa <strong>Detener</strong> para volver a Idle,
+              o <strong>Reiniciar proceso</strong> para arrancar de nuevo.
+            </p>
+          )}
           {!canManage && (
-            <p className="mt-3 text-xs text-slate-500">
-              Solo operadores autorizados pueden enviar comandos operativos.
+            <p className="mt-3 text-sm text-[var(--foreground-muted)]">
+              Solo operadores autorizados pueden enviar comandos
             </p>
           )}
         </CardContent>
       </Card>
 
-      {/* Gráfico telemetría */}
-      <Card className="mb-6">
+      {/* ── Telemetría ── */}
+      <Card>
         <CardHeader>
           <CardTitle>Telemetría en tiempo real</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="px-2 py-4">
           <TelemetryChart readings={readings} />
         </CardContent>
       </Card>
 
-      {/* Alarmas activas */}
+      {/* ── Alarmas ── */}
       <Card>
         <CardHeader>
-          <CardTitle>
-            Alarmas activas
+          <div className="flex items-center justify-between">
+            <CardTitle>Alarmas activas</CardTitle>
             {allAlarms.length > 0 && (
-              <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-600">
-                {allAlarms.length}
+              <span
+                className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold text-red-700"
+              >
+                {allAlarms.length} Activa{allAlarms.length !== 1 ? 's' : ''}
               </span>
             )}
-          </CardTitle>
+          </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-0">
           <AlarmList
             alarms={allAlarms}
             onResolve={canManage ? handleResolve : undefined}
             resolving={canManage ? resolvingId : null}
           />
           {!canManage && allAlarms.length > 0 && (
-            <p className="mt-3 text-xs text-slate-500">
-              Solo operadores autorizados pueden resolver alarmas.
+            <p className="px-4 pb-3 text-sm text-[var(--foreground-muted)]">
+              Solo operadores autorizados pueden resolver alarmas
             </p>
           )}
         </CardContent>

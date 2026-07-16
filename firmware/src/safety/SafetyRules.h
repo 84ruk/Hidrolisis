@@ -15,7 +15,10 @@ struct AlarmInfo {
  */
 class SafetyRules {
 public:
-    // Temperatura > SAFETY_TEMP_MAX_C → true + rellena alarm + marca emergencyStop
+    /** Aplica límites de runtimeCfg; valores <= 0 conservan compile-time (config.h). */
+    void setLimits(float safetyTempMaxC, uint16_t pumpMaxPulsesHour);
+
+    // Temperatura > límite activo → true + rellena alarm + marca emergencyStop
     // Temperatura fuera del rango del sensor  → false (se maneja como sensor fail en main)
     bool checkTemp(float tempC, AlarmInfo& out);
 
@@ -23,7 +26,7 @@ public:
     // pH fuera de rango por el doble → alarm CRITICAL
     bool checkPH(float pH, float pHMin, float pHMax, AlarmInfo& out);
 
-    // Pulsos/hora superan PUMP_MAX_PULSES_HOUR → alarm una sola vez por ciclo
+    // Pulsos/hora superan límite activo → alarm una sola vez por ciclo
     bool checkPumpLimit(uint16_t pulsesPerHour, AlarmInfo& out);
 
     // True si algún check marcó parada de emergencia
@@ -36,9 +39,11 @@ public:
     }
 
 private:
-    bool    _emergencyStop     = false;
-    uint8_t _phOutOfRangeTicks = 0;
-    bool    _pumpLimitAlarmed  = false;
+    float    _safetyTempMaxC     = SAFETY_TEMP_MAX_C;
+    uint16_t _pumpMaxPulsesHour  = PUMP_MAX_PULSES_HOUR;
+    bool     _emergencyStop      = false;
+    uint8_t  _phOutOfRangeTicks  = 0;
+    bool     _pumpLimitAlarmed   = false;
 
     // Cuántos ticks consecutivos fuera de rango antes de alarma WARNING
     static constexpr uint8_t PH_WARN_TICKS = 3;   // ~30 s

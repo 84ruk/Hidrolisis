@@ -21,6 +21,10 @@ static void writeToNamespace(const char* ns, const RuntimeConfig& cfg) {
     p.putUInt ("telIntMs",    cfg.telemetryIntervalMs);
     p.putFloat("safeTempMax", cfg.safetyTempMaxC);
     p.putUInt ("pumpMaxPph",  cfg.pumpMaxPulsesHour);
+    p.putUChar("sensorMode",  cfg.sensorMode);
+    p.putUChar("precheckTk",  cfg.precheckTicks);
+    // Clave nueva: ignora valores viejos de relayActLow (p.ej. false residual).
+    p.putBool ("rlyActLow", cfg.relaysActiveLow);
     p.putFloat("defTempC",    cfg.defaultTargetTempC);
     p.putFloat("defPhMin",    cfg.defaultPhMin);
     p.putFloat("defPhMax",    cfg.defaultPhMax);
@@ -45,6 +49,11 @@ static RuntimeConfig readFromNamespace(const char* ns) {
     cfg.telemetryIntervalMs   = p.getUInt ("telIntMs",    TELEMETRY_INTERVAL_MS);
     cfg.safetyTempMaxC        = p.getFloat("safeTempMax", SAFETY_TEMP_MAX_C);
     cfg.pumpMaxPulsesHour     = p.getUInt ("pumpMaxPph",  PUMP_MAX_PULSES_HOUR);
+    cfg.sensorMode            = (uint8_t)p.getUChar("sensorMode", 0);
+    cfg.precheckTicks         = (uint8_t)p.getUChar("precheckTk", 3);
+    if (cfg.precheckTicks < 1) cfg.precheckTicks = 1;
+    if (cfg.precheckTicks > 30) cfg.precheckTicks = 30;
+    cfg.relaysActiveLow       = p.getBool("rlyActLow", RELAYS_ACTIVE_LOW_DEFAULT);
     cfg.defaultTargetTempC    = p.getFloat("defTempC",    DEFAULT_TARGET_TEMP_C);
     cfg.defaultPhMin          = p.getFloat("defPhMin",    DEFAULT_PH_MIN);
     cfg.defaultPhMax          = p.getFloat("defPhMax",    DEFAULT_PH_MAX);
