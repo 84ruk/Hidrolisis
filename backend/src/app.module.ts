@@ -17,6 +17,7 @@ import { AlertsModule } from './alerts/alerts.module';
 import { ProvisionModule } from './provision/provision.module';
 import { TenantsModule } from './tenants/tenants.module';
 import { OtaModule } from './ota/ota.module';
+import { CredentialLifecycleModule } from './credential-lifecycle/credential-lifecycle.module';
 
 @Module({
   imports: [
@@ -57,6 +58,7 @@ import { OtaModule } from './ota/ota.module';
     ProvisionModule,
     TenantsModule,
     OtaModule,
+    CredentialLifecycleModule,
   ],
   providers: [
     CsrfMiddleware,

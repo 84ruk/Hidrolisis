@@ -56,6 +56,9 @@ export default () => {
       baseUrl:            value.OTA_BASE_URL as string,
       tokenExpiryMinutes: value.OTA_TOKEN_EXPIRY_MINUTES as number,
     },
+    credentialLifecycle: {
+      enabled: value.CREDENTIAL_LIFECYCLE_ENABLED as boolean,
+    },
     CONFIG_ACK_TIMEOUT_MS: value.CONFIG_ACK_TIMEOUT_MS,
     CONFIG_RETRY_INTERVAL_MS: value.CONFIG_RETRY_INTERVAL_MS,
     CONFIG_RETRY_MAX: value.CONFIG_RETRY_MAX,

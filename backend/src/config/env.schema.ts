@@ -127,6 +127,13 @@ export const envSchema = Joi.object({
   // Tiempo de expiración del token de descarga OTA en minutos.
   OTA_TOKEN_EXPIRY_MINUTES: Joi.number().integer().min(5).default(60),
 
+  // ── Credential lifecycle F4 ───────────────────────────────────────────────
+  // Default false (fail-closed). Enable solo tras HTTP auth EMQX validado.
+  CREDENTIAL_LIFECYCLE_ENABLED: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(false),
+
   // ── CORS ──────────────────────────────────────────────────────────────────
   // URL base del frontend. En producción es obligatoria y restringe CORS.
   // En desarrollo se añade automáticamente localhost.
