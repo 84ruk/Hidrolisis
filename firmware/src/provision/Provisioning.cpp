@@ -251,7 +251,7 @@ ProvisioningResult Provisioning::runTokenOnly(const WifiConfig& existingWifi, co
     char defaultUrl[129] = {};
     ProvisionUrlStore::resolve(provisionUrlHint, defaultUrl, sizeof(defaultUrl));
 
-    char token[26] = {};
+    char token[41] = {};
     char portalUrl[129] = {};
 
     if (!SoftApServer::waitForToken(token, sizeof(token),

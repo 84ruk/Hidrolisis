@@ -10,8 +10,10 @@
 // ─── Constantes ───────────────────────────────────────────────────────────────
 static constexpr uint8_t  DNS_PORT        = 53;
 static constexpr uint8_t  TOKEN_LEGACY    = 8;
-static constexpr uint8_t  TOKEN_SIGNED    = 25;  // XXXXXXXX.HHHHHHHHHHHHHHHH
-static constexpr uint8_t  TOKEN_MAX       = TOKEN_SIGNED;
+static constexpr uint8_t  TOKEN_V0_SIGNED = 25;  // RAW8.HEX16
+static constexpr uint8_t  TOKEN_V1_LEN    = 35;  // v1.RAW8.SIG22
+static constexpr uint8_t  TOKEN_MAX       = 40;  // F3A SoftAP limit
+
 static const IPAddress    AP_IP(192, 168, 4, 1);
 static const IPAddress    AP_MASK(255, 255, 255, 0);
 
@@ -65,19 +67,45 @@ button:active{background:#01579b}
 static const char HTML_FOOT[] PROGMEM = R"rawhtml(</div></body></html>)rawhtml";
 
 static bool isValidClaimToken(const String& token) {
-    if (token.length() == TOKEN_LEGACY) {
-        for (size_t i = 0; i < token.length(); i++) {
+    const size_t len = token.length();
+    if (len == 0 || len > TOKEN_MAX) return false;
+
+    // legacy RAW8
+    if (len == TOKEN_LEGACY) {
+        for (size_t i = 0; i < len; i++) {
             if (!isAlphaNumeric(token[i])) return false;
         }
         return true;
     }
-    if (token.length() == TOKEN_SIGNED && token[TOKEN_LEGACY] == '.') {
+
+    // v1: v1.RAW8.Base64URL22 — no uppercasing; signature case-sensitive
+    if (len == TOKEN_V1_LEN && token.startsWith("v1.") && token[11] == '.') {
+        for (size_t i = 3; i < 11; i++) {
+            const char c = token[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) return false;
+        }
+        for (size_t i = 12; i < TOKEN_V1_LEN; i++) {
+            const char c = token[i];
+            if (!((c >= '0' && c <= '9') ||
+                  (c >= 'A' && c <= 'Z') ||
+                  (c >= 'a' && c <= 'z') ||
+                  c == '-' || c == '_')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // v0: RAW8.HEX16
+    if (len == TOKEN_V0_SIGNED && token[TOKEN_LEGACY] == '.') {
         for (size_t i = 0; i < TOKEN_LEGACY; i++) {
             if (!isAlphaNumeric(token[i])) return false;
         }
-        for (size_t i = TOKEN_LEGACY + 1; i < TOKEN_SIGNED; i++) {
+        for (size_t i = TOKEN_LEGACY + 1; i < TOKEN_V0_SIGNED; i++) {
             const char c = token[i];
-            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) {
+                return false;
+            }
         }
         return true;
     }
@@ -139,7 +167,7 @@ static void handleRootFull() {
                "autocomplete='off' required placeholder='••••••••'>"
                "<p class='hint'>Déjala en blanco si la red es abierta</p>"
                "<label>Token de provisioning</label>"
-              "<input name='claimToken' maxlength='25' "
+              "<input name='claimToken' maxlength='40' "
                "placeholder='XXXXXXXX o firmado' autocomplete='off' "
                "spellcheck='false' required>"
               "<p class='hint'>8 caracteres, o token firmado del panel admin</p>");
@@ -171,7 +199,7 @@ static void handleProvisionFull() {
 
     ssid.trim();
     token.trim();
-    token.toUpperCase();
+    // No toUpperCase del wire — firma v1 Base64URL es case-sensitive (F3A).
     provUrl.trim();
 
     if (ssid.length() == 0 || ssid.length() > 32) {
@@ -192,7 +220,7 @@ static void handleProvisionFull() {
 
     if (!isValidClaimToken(token)) {
         _showError = true;
-        _errorMessage = "Token inválido — 8 caracteres o formato firmado del panel.";
+        _errorMessage = "Token inválido — legacy 8, v0 firmado o v1 del panel.";
         _server.sendHeader(F("Location"), F("/"));
         _server.send(302);
         return;
@@ -253,7 +281,7 @@ static void handleRootToken() {
 
     html += F("<form method='POST' action='/provision'>"
                "<label>Token de provisioning</label>"
-              "<input name='claimToken' maxlength='25' "
+              "<input name='claimToken' maxlength='40' "
                "placeholder='XXXXXXXX o firmado' autocomplete='off' "
                "spellcheck='false' required>"
               "<p class='hint'>Genera un nuevo token en el panel de administración</p>");
@@ -280,12 +308,12 @@ static void handleProvisionToken() {
     String token   = _server.arg(F("claimToken"));
     String provUrl = _server.arg(F("provisionUrl"));
     token.trim();
-    token.toUpperCase();
+    // No toUpperCase del wire — firma v1 Base64URL es case-sensitive (F3A).
     provUrl.trim();
 
     if (!isValidClaimToken(token)) {
         _showError = true;
-        _errorMessage = "Token inválido — 8 caracteres o formato firmado del panel.";
+        _errorMessage = "Token inválido — legacy 8, v0 firmado o v1 del panel.";
         _server.sendHeader(F("Location"), F("/"));
         _server.send(302);
         return;

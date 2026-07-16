@@ -7,7 +7,7 @@
 struct ProvisionInput {
     char wifiSsid[33];       // SSID de la red WiFi del operador (máx. 32 + null)
     char wifiPassword[65];   // Contraseña WiFi (máx. 64 + null)
-    char claimToken[26];     // Legacy 8 chars o firmado XXXXXXXX.HHHHHHHHHHHHHHHH
+    char claimToken[41];     // F3A: legacy / v0 / v1 (máx. 40) + NUL
     char provisionUrl[129];  // URL del backend (ej. http://192.168.0.15:3001/provision)
 };
 
