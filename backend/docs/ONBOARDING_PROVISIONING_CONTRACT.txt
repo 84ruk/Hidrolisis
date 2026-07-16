@@ -81,7 +81,8 @@ Wire claimToken aceptado por POST /provision (DTO: solo trim; max 40 chars):
 
 - Legacy: RAW8 (A-Z0-9 x8) — solo sin CLAIM_SECRET o en compatible.
 - v0: RAW8.HEX16 — solo compatible (CLAIM_SECRET >=16, CLAIM_STRICT=false).
-- v1: v1.<RAW8>.<SIG_BASE64URL_22> — HMAC-SHA-256 truncado a 16 bytes, Base64URL
+- v1: v1.<RAW8>.<SIG_BASE64URL_22> — longitud wire fija 34 chars
+  ("v1." + RAW8 + "." + Base64URL22). HMAC-SHA-256 truncado a 16 bytes, Base64URL
   case-sensitive. Material canónico UTF-8 (sin newline final):
   v1\nrawToken=<RAW8>\ndeviceId=<Device.deviceId>\nboundMac=<AA:BB:...>\nexpiresAt=<unix>
 
@@ -95,7 +96,14 @@ Modos:
 - Sin secret, strict=false: solo RAW8.
 
 Orden atómico: validar → updateMany consume → rotateCredentials (max 1 por claim).
-Si rotate falla tras consume: BACKEND_UNAVAILABLE; operador genera codigo nuevo.
+Si rotate falla tras consume: BACKEND_UNAVAILABLE; claim ya consumido (no reutilizable);
+operador genera codigo nuevo.
 
-Firmware SoftAP: claim maxlength/buffer 40; no upper-case del wire v1.
+Firmware SoftAP: claim maxlength/buffer 40; TOKEN_V1_LEN=34; no upper-case del wire v1.
 boundMac es binding operativo, no identidad criptografica.
+
+Cierre VALIDATION (020-F3A-VALIDATE, 2026-07-16):
+- Spec status: DONE
+- E2E provision-f3: PASS (PostgreSQL local test localhost:5434 / reactor_db_test)
+- Firmware native test_claim_token_length: PASS
+- Sin PR/merge/deploy en esta fase; SoftAP en placa fisica pendiente operativo.

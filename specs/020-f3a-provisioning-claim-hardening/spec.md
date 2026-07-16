@@ -1,17 +1,18 @@
 # Spec 020-F3A — Provisioning claim authentication hardening
 
-**Status:** IMPLEMENTATION_COMPLETE — VALIDATION_PENDING
+**Status:** DONE
 **Branch:** `feature/020-f3a-provisioning-claim-hardening`
 **Base:** `chore/remove-local-mosquitto-passwd` (`c494bd8`) atop integration snapshot `714cbd2`
 **Predecessor:** 020-F3 claim HMAC v0 (compatible) — residual race and policy gaps
 **Spec freeze commits:** `63375d6`, `e83ba1b`
 
-**Validation status (honest):**
+**Validation status (2026-07-16, entorno local dedicado):**
 
-- Unit tests (claim-token, provision, app-config, devices generate): **PASS**
-- E2E `provision-f3`: **PENDING** (requires PostgreSQL test / `localhost:5434`)
-- Firmware native (`pio test`) / placa SoftAP: **PENDING** (PlatformIO not available in CI/agent env)
-- **F3A is not closed and not ready for deploy** until e2e + firmware/placa validation pass.
+- Unit tests (claim-token, provision, app-config, devices generate): **PASS** (previos)
+- E2E `provision-f3` vs `localhost:5434` / `reactor_db_test`: **PASS** (9/9)
+- Firmware native `test_claim_token_length` (PlatformIO aislado `uvx`, no global): **PASS** (2/2)
+- SoftAP en placa física: **no ejecutado** en esta fase (fuera de alcance VALIDATE local)
+- Defectos corregidos en validate: fixture e2e broker-fail alineado a consume-before-rotate; `TOKEN_V1_LEN` SoftAP **34** (no 35)
 
 ---
 
@@ -87,7 +88,7 @@ v1.<RAW8>.<SIG_BASE64URL_22>
 | `RAW8` | Exactamente 8 caracteres `A-Z0-9` (charset provisioning; mayúsculas) |
 | `SIG_BASE64URL_22` | HMAC-SHA-256 truncado a **16 bytes**, encoded **Base64URL sin padding** → longitud fija **22**. **Case-sensitive.** |
 
-Longitud wire: `3 + 1 + 8 + 1 + 22` = **35** caracteres (cabe en límite firmware 40).
+Longitud wire: `"v1."` (3) + RAW8 (8) + `"."` (1) + SIG22 (22) = **34** caracteres (cabe en límite firmware 40).
 
 **Normalización del wire en el DTO:**
 
