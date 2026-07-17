@@ -1,10 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { sendCommand } from '@/lib/reactor';
 import { useToast } from '@/context/ToastContext';
+
+const STOP_PENDING_TIMEOUT_MS = 5_000;
+
+type StopPending = {
+  deviceId: string;
+  deadlineMs: number;
+  sawNonIdleAfterPending: boolean;
+};
 
 interface Props {
   deviceId: string;
@@ -14,13 +22,96 @@ interface Props {
 }
 
 export function CommandPanel({ deviceId, disabled, reactorState }: Props) {
-  const { success, error } = useToast();
+  const { success, error, warning } = useToast();
   const [loading, setLoading] = useState<string | null>(null);
+  const [stopSubmitting, setStopSubmitting] = useState(false);
+  const [stopPending, setStopPending] = useState<StopPending | null>(null);
   const [confirmEmergency, setConfirmEmergency] = useState(false);
 
   const state = (reactorState ?? 'IDLE').toUpperCase();
   const isIdle = state === 'IDLE' || state === 'COMPLETE';
   const isRunning = !isIdle;
+  const mountedRef = useRef(true);
+  const deviceIdRef = useRef(deviceId);
+  const stateRef = useRef(state);
+  const stopRequestInFlightRef = useRef(false);
+  const stopPendingRef = useRef<StopPending | null>(null);
+  const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  deviceIdRef.current = deviceId;
+  stateRef.current = state;
+
+  const clearStopTimer = useCallback(() => {
+    if (stopTimerRef.current !== null) {
+      clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
+  }, []);
+
+  const updateStopPending = useCallback((next: StopPending | null) => {
+    stopPendingRef.current = next;
+    setStopPending(next);
+  }, []);
+
+  const clearStopPending = useCallback(
+    (pendingDeviceId?: string) => {
+      if (
+        pendingDeviceId &&
+        stopPendingRef.current?.deviceId !== pendingDeviceId
+      ) {
+        return;
+      }
+      clearStopTimer();
+      updateStopPending(null);
+    },
+    [clearStopTimer, updateStopPending],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearStopTimer();
+    };
+  }, [clearStopTimer]);
+
+  useEffect(() => {
+    const pending = stopPendingRef.current;
+    if (!pending || pending.deviceId !== deviceId) return;
+
+    if (state !== 'IDLE') {
+      if (!pending.sawNonIdleAfterPending) {
+        updateStopPending({ ...pending, sawNonIdleAfterPending: true });
+      }
+      return;
+    }
+
+    if (pending.sawNonIdleAfterPending) {
+      clearStopPending(deviceId);
+    }
+  }, [clearStopPending, deviceId, state, stopPending, updateStopPending]);
+
+  useEffect(() => {
+    clearStopTimer();
+
+    if (!stopPending || stopPending.deviceId !== deviceId) return;
+
+    const releaseForRetry = () => {
+      if (!mountedRef.current) return;
+      warning(
+        'No se confirmó el estado IDLE. Puedes reintentar Detener.',
+      );
+      clearStopPending(stopPending.deviceId);
+    };
+    const remainingMs = stopPending.deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      releaseForRetry();
+      return;
+    }
+
+    stopTimerRef.current = setTimeout(releaseForRetry, remainingMs);
+    return clearStopTimer;
+  }, [clearStopPending, clearStopTimer, deviceId, stopPending, warning]);
 
   async function handleCommand(command: string, payload?: Record<string, unknown>) {
     setLoading(command);
@@ -33,10 +124,51 @@ export function CommandPanel({ deviceId, disabled, reactorState }: Props) {
     setLoading(null);
   }
 
+  async function handleStop() {
+    if (
+      stopRequestInFlightRef.current ||
+      stopPendingRef.current?.deviceId === deviceId
+    ) {
+      return;
+    }
+
+    const requestedDeviceId = deviceId;
+    stopRequestInFlightRef.current = true;
+    setStopSubmitting(true);
+
+    try {
+      const result = await sendCommand(requestedDeviceId, 'stop', undefined);
+      if (!mountedRef.current) return;
+
+      if ('error' in result) {
+        error(`Error al enviar comando: ${result.error.message}`);
+        return;
+      }
+
+      const currentState =
+        deviceIdRef.current === requestedDeviceId ? stateRef.current : null;
+      updateStopPending({
+        deviceId: requestedDeviceId,
+        deadlineMs: Date.now() + STOP_PENDING_TIMEOUT_MS,
+        sawNonIdleAfterPending: currentState !== null && currentState !== 'IDLE',
+      });
+      success('Comando "stop" enviado');
+    } finally {
+      stopRequestInFlightRef.current = false;
+      if (mountedRef.current) {
+        setStopSubmitting(false);
+      }
+    }
+  }
+
   async function handleConfirmEmergencyStop() {
     setConfirmEmergency(false);
     await handleCommand('emergency_stop');
   }
+
+  const stopPendingForCurrentDevice = stopPending?.deviceId === deviceId;
+  const normalCommandBusy =
+    !!loading || stopSubmitting || stopPendingForCurrentDevice;
 
   return (
     <>
@@ -47,7 +179,7 @@ export function CommandPanel({ deviceId, disabled, reactorState }: Props) {
           size="sm"
           onClick={() => handleCommand('start')}
           isLoading={loading === 'start'}
-          disabled={!!disabled || !!loading}
+          disabled={!!disabled || normalCommandBusy}
           title={
             isRunning
               ? 'Hay un proceso activo: se detendrá y reiniciará'
@@ -59,9 +191,9 @@ export function CommandPanel({ deviceId, disabled, reactorState }: Props) {
         <Button
           variant="secondary"
           size="sm"
-          onClick={() => handleCommand('stop')}
-          isLoading={loading === 'stop'}
-          disabled={!!disabled || !!loading || isIdle}
+          onClick={() => void handleStop()}
+          isLoading={stopSubmitting}
+          disabled={!!disabled || normalCommandBusy || isIdle}
         >
           Detener
         </Button>
@@ -70,7 +202,7 @@ export function CommandPanel({ deviceId, disabled, reactorState }: Props) {
           size="sm"
           onClick={() => handleCommand('manual_mode')}
           isLoading={loading === 'manual_mode'}
-          disabled={!!disabled || !!loading}
+          disabled={!!disabled || normalCommandBusy}
         >
           Modo manual
         </Button>
@@ -81,7 +213,7 @@ export function CommandPanel({ deviceId, disabled, reactorState }: Props) {
             handleCommand('test_relay', { channel: 'both', ms: 1200, sweep: true })
           }
           isLoading={loading === 'test_relay'}
-          disabled={!!disabled || !!loading}
+          disabled={!!disabled || normalCommandBusy}
           title="Pulso GPIO12/13 + barrido HIGH/LOW (escucha el click del relé)"
         >
           Probar relés
@@ -96,7 +228,7 @@ export function CommandPanel({ deviceId, disabled, reactorState }: Props) {
           size="sm"
           onClick={() => setConfirmEmergency(true)}
           isLoading={loading === 'emergency_stop'}
-          disabled={!!disabled || !!loading}
+          disabled={!!disabled || loading === 'emergency_stop'}
         >
           Paro de emergencia
         </Button>
