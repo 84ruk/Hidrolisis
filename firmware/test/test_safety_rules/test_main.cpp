@@ -1,9 +1,19 @@
 /**
  * Tests unitarios para SafetyRules con límites runtime (F2-020).
+ *
+ * Native: PlatformIO native no provee setup()/loop() ni compila src/ completo;
+ * se usa int main() e include manual de SafetyRules.cpp (mismo patrón que
+ * test_mqtt_cred_slots).
  */
 
 #include <unity.h>
 #include "../../src/safety/SafetyRules.h"
+#include "../../src/safety/SafetyRules.cpp"
+
+_SerialStub Serial;
+
+void setUp() {}
+void tearDown() {}
 
 void test_compile_time_temp_limit_by_default() {
     SafetyRules safety;
@@ -42,13 +52,13 @@ void test_runtime_pump_limit() {
     TEST_ASSERT_FALSE(safety.checkPumpLimit(6, alarm));  // solo una vez por ciclo
 }
 
-void setup() {
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
     UNITY_BEGIN();
     RUN_TEST(test_compile_time_temp_limit_by_default);
     RUN_TEST(test_runtime_temp_limit_overrides_compile_time);
     RUN_TEST(test_invalid_runtime_limits_fallback_to_compile_time);
     RUN_TEST(test_runtime_pump_limit);
-    UNITY_END();
+    return UNITY_END();
 }
-
-void loop() {}

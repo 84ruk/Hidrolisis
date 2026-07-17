@@ -8,6 +8,7 @@
 #include "actuators/Heater.h"
 #include "actuators/DosingPump.h"
 #include "state_machine/ReactorFSM.h"
+#include "state_machine/StopCommandHandler.h"
 #include "mqtt/MqttManager.h"
 #include "safety/SafetyRules.h"
 #include "config/NvsConfig.h"
@@ -199,10 +200,13 @@ static void handleCommand(const char* cmd, const JsonDocument& doc) {
                       recipe.targetTempC, recipe.pHMin, recipe.pHMax, recipe.reactionDurMin);
 
     } else if (strcmp(cmd, "STOP") == 0) {
-        fsm.abort();
-        safety.reset();
-        mqtt.publishEvent("IDLE");
-        Serial.println("[FSM] Proceso detenido");
+        const ReactorState previousState = fsm.state();  // before abort()
+        handleStopCommand(
+            previousState,
+            []() { fsm.abort(); },
+            []() { safety.reset(); },
+            []() { mqtt.publishEvent("IDLE"); },
+            []() { Serial.println("[FSM] Proceso detenido"); });
 
     } else if (strcmp(cmd, "EMERGENCY_STOP") == 0) {
         fsm.emergencyStop();

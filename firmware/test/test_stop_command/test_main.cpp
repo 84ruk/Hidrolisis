@@ -1,13 +1,15 @@
 /**
- * C2 (red) — contrato native para STOP idempotente.
+ * C2/C3 — contrato native para STOP idempotente.
  *
- * La implementación esperada en C3 debe conservar abort/reset en cada STOP,
+ * La implementación debe conservar abort/reset en cada STOP,
  * pero emitir IDLE y el log de transición solo si el estado previo no era IDLE.
  * EMERGENCY_STOP queda fuera de este helper y no cambia en este slice.
  */
 
 #include <unity.h>
 #include "../../src/state_machine/StopCommandHandler.h"
+
+_SerialStub Serial;
 
 struct StopEffectsSpy {
     uint32_t abortCalls = 0;
@@ -63,12 +65,12 @@ void test_ten_stops_from_idle_reapply_safety_without_confirmation_noise() {
     TEST_ASSERT_EQUAL_UINT32(0, spy.stoppedLogCalls);
 }
 
-void setup() {
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
     UNITY_BEGIN();
     RUN_TEST(test_stop_from_active_state_applies_safety_and_confirms_once);
     RUN_TEST(test_stop_from_idle_reapplies_safety_without_extra_confirmation);
     RUN_TEST(test_ten_stops_from_idle_reapply_safety_without_confirmation_noise);
-    UNITY_END();
+    return UNITY_END();
 }
-
-void loop() {}
