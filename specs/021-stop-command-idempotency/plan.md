@@ -2,7 +2,7 @@
 
 **Branch**: `021-stop-command-idempotency`
 **Base**: `97082cb`
-**Spec**: [spec.md](./spec.md) — **APPROVED**
+**Spec**: [spec.md](./spec.md) — **IMPLEMENTATION_COMPLETE — PHYSICAL_SMOKE_PENDING**
 **Governance commit**: `3c0a2fb`
 
 ## Goal
@@ -69,11 +69,11 @@ Solo si un commit toca `reactor.controller` / publish de comandos: añadir regre
 |---|--------|-------|--------------|
 | C0 | `docs: approve 021 stop command idempotency spec` | Solo specs | Hecho (`3c0a2fb`) |
 | C1 | `docs: plan 021 stop command idempotency` | `plan.md` + `tasks.md` | Este plan |
-| C2 | `test(firmware): cover STOP active and idle confirmation` | `firmware/test/test_stop_command/` (rojo permitido) | `pio test -e native -f test_stop_command` FAIL esperado |
-| C3 | `fix(firmware): make STOP confirmation transition-only` | Helper + `main.cpp` STOP | Mismos tests PASS |
-| C4 | `test(ui): cover stopPending double-click and timeout` | Tests UI (rojo permitido) | harness UI/Vitest; FAIL esperado |
-| C5 | `fix(ui): gate Detener until IDLE or timeout` | `CommandPanel` (+ helper opcional) | Mismos tests PASS |
-| C6 | Backend solo condicional si se toca | Regresión STOP sin dedupe/rechazo | Solo si se modificó la ruta |
+| C2 | `test(firmware): cover STOP active and idle confirmation` | `firmware/test/test_stop_command/` | Hecho (`f2ebae2`), rojo esperado |
+| C3 | `fix(firmware): make STOP confirmation transition-only` | Helper + `main.cpp` STOP | Hecho (`f04bbc0`), tests PASS |
+| C4 | `test(ui): cover stopPending double-click and timeout` | Tests UI + harness aprobado | Hecho (`c3eed6b`), rojo esperado |
+| C5 | `fix(ui): gate Detener until IDLE or timeout` | `CommandPanel` | Hecho (`1cdb786`), tests PASS |
+| C6 | Backend solo condicional si se toca | Regresión STOP sin dedupe/rechazo | Omitido: backend no cambió |
 
 ### Reglas de ejecución
 
@@ -108,7 +108,10 @@ Solo si un commit toca `reactor.controller` / publish de comandos: añadir regre
 - UI: confundir `COMPLETE` con IDLE para habilitar Detener (hoy `isIdle` incluye COMPLETE); pending solo se libera con IDLE real post-STOP, no con COMPLETE.
 - Timeout 5 s no debe presentarse como “paro confirmado”.
 
-## Ready for implementation when
+## Completion status
 
-- C1 (este plan) commiteado.
-- Aprobación humana del plan/tasks (o orden explícita de implementar).
+- C2–C5 implementados y validados automáticamente.
+- C6 omitido correctamente porque backend no cambió.
+- Frontend 22/22 PASS; firmware STOP 3/3 PASS; safety 4/4 PASS; build dev SUCCESS.
+- Estado: `IMPLEMENTATION_COMPLETE — PHYSICAL_SMOKE_PENDING`.
+- Pendiente antes de `DONE`: smoke físico botón → placa.

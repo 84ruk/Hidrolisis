@@ -4,7 +4,7 @@
 
 **Created**: 2026-07-16
 
-**Status**: APPROVED
+**Status**: IMPLEMENTATION_COMPLETE — PHYSICAL_SMOKE_PENDING
 
 **Input**: Mantener STOP siempre aceptable y fail-safe, evitar confirmaciones duplicadas cuando el reactor ya está detenido y mantener el control de parada bloqueado hasta confirmar IDLE, sin impedir un reintento seguro si no llega confirmación.
 
@@ -117,3 +117,25 @@ Como operador, quiero que la parada de emergencia siga disponible aunque exista 
 - El plazo de 5 segundos es exclusivamente un mecanismo de UX y reintento; no confirma paro físico ni sustituye ACK, QoS robusto o interlocks.
 - La reducción de duplicados aplica a confirmaciones de transición; los controles de seguridad se ejecutan en cada STOP.
 - ACK de comandos, cambios generales de QoS, interlocks físicos, rediseño de la bomba, F4 y OTA quedan fuera de alcance.
+
+## Delivery & Validation Evidence
+
+### Delivered behavior
+
+- Firmware siempre ejecuta abort/reset para STOP y solo confirma/loguea IDLE cuando el estado previo era activo.
+- UI bloquea envíos STOP duplicados desde el primer intento, acepta únicamente IDLE fresco del mismo device y libera reintento tras 5 segundos sin declarar paro físico.
+- Fallo de envío libera el control inmediatamente; timers se limpian al resolver, cambiar de device o desmontar.
+- E-stop permanece disponible; backend, MQTT/QoS, provisioning, F4 y OTA no cambiaron.
+
+### Automated evidence
+
+- Frontend Vitest completo: 22/22 PASS (CommandPanel 7/7; mergeDevice 15/15).
+- Firmware native `test_stop_command`: 3/3 PASS.
+- Firmware native `test_safety_rules`: 4/4 PASS.
+- Firmware build `dev`: SUCCESS.
+- `git diff --check`: PASS; working tree limpio tras validación.
+
+### Pending evidence
+
+- Smoke físico botón → backend/MQTT → placa aún no ejecutado.
+- Este estado no equivale a `DONE` ni confirma validación física del paro.

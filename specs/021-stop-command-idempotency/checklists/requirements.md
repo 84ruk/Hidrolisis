@@ -33,4 +33,18 @@
 
 - Validación interna completada en una iteración.
 - La espera de confirmación queda limitada a 5 segundos para no impedir reintentos si el comando o la confirmación se pierden.
-- La spec requiere revisión humana antes de generar plan/tareas o modificar código.
+- Spec y plan aprobados antes de implementar.
+
+## Delivery Validation
+
+- [x] Frontend Vitest completo: 22/22 PASS
+- [x] CommandPanel: 7/7 PASS, incluido jsdom/fake timers
+- [x] Firmware native STOP: 3/3 PASS
+- [x] Firmware native safety: 4/4 PASS
+- [x] Firmware build `dev`: SUCCESS
+- [x] `git diff --check`: PASS
+- [x] Backend sin cambios; C6 omitido
+- [x] QoS/ACK, OTA, F4 y E-stop fuera de alcance intactos
+- [ ] Smoke físico botón → backend/MQTT → placa
+
+**Status**: `IMPLEMENTATION_COMPLETE — PHYSICAL_SMOKE_PENDING`
