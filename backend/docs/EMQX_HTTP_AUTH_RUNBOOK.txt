@@ -28,7 +28,16 @@ Configurar EMQX para que autenticación MQTT de devices use:
     → Nest POST /mqtt/auth
     → hashes en BD (current + pending según gracia F4)
 
-Tras el cambio, EMQX built-in NO debe ser la autoridad de password del lifecycle.
+Durante la validación F4, el HTTP authenticator debe ser el ÚNICO authenticator
+efectivo: sin built-in, sin fallback y sin acceso anónimo.
+
+Semántica de resultados:
+
+- Credencial MQTT inválida normal: HTTP 200 + { "result": "deny" }.
+- Header Bearer inválido: HTTP 403. Es error de configuración del lab, no
+  resultado de autenticación.
+- MQTT_HTTP_AUTH_SECRET no configurado en Nest: HTTP 404. Es error de
+  configuración del lab, no resultado de autenticación.
 
 --------------------------------------------------------------------------------
 2. Placeholders (únicos permitidos en ejemplos)
@@ -79,9 +88,14 @@ Paso A — Nest
   1. Configurar en el entorno lab el secreto compartido como
      MQTT_HTTP_AUTH_SECRET = <MQTT_HTTP_AUTH_SECRET>
      (vía mecanismo de secretos del entorno; no commitear).
-  2. Verificar que POST /mqtt/auth responde deny sin header válido.
-  3. Verificar allow con device conocido + password actual (hash BD).
-  4. Con flag false y sin no-terminales: lifecycle start sigue fail-closed.
+  2. Verificar que una credencial MQTT inválida, con Bearer válido, responde
+     HTTP 200 + { "result": "deny" }.
+  3. Verificar que un Bearer inválido responde HTTP 403 y tratarlo como fallo
+     de configuración del lab, no como deny de credenciales.
+  4. Verificar que el endpoint responde HTTP 404 si MQTT_HTTP_AUTH_SECRET no
+     está configurado y tratarlo como fallo de configuración del lab.
+  5. Verificar allow con device conocido + password actual (hash BD).
+  6. Con flag false y sin no-terminales: lifecycle start sigue fail-closed.
 
 Paso B — EMQX (lab)
 
@@ -90,24 +104,34 @@ Paso B — EMQX (lab)
   2. Configurar header <AUTH_HEADER_NAME> = <AUTH_HEADER_VALUE>
   3. Ajustar method POST, body según contrato EMQX→Nest (username/password
      del CONNECT), timeout <CONNECT_TIMEOUT_MS>
-  4. Deshabilitar o degradar built-in password check para el listener de devices
-     SOLO en lab y solo tras smoke HTTP OK (ver §5).
+  4. Dejar el HTTP authenticator como ÚNICO authenticator efectivo para el
+     listener de devices: built-in deshabilitado, sin fallback y acceso anónimo
+     deshabilitado.
   5. No sincronizar passwords built-in como fuente de verdad del lifecycle F4.
 
 Paso C — Verificación mínima lab
 
   1. CONNECT con <DEVICE_ID_PLACEHOLDER> + password actual → allow.
   2. CONNECT con password incorrecto → deny.
-  3. (Opcional lifecycle) Con flag true en lab: prepare…proof vía /mqtt/auth
+  3. Prueba negativa obligatoria: con header Bearer inválido, el cliente MQTT
+     NO conecta.
+  4. Prueba negativa obligatoria: con Nest detenido o inalcanzable, el cliente
+     MQTT NO conecta.
+  5. Si cualquiera de las pruebas negativas conecta, abortar el lab: existe un
+     fallback inseguro, otro authenticator efectivo o acceso anónimo.
+  6. (Opcional lifecycle) Con flag true en lab: prepare…proof vía /mqtt/auth
      acepta pending solo en cutover|proof|finalize.
-  4. Confirmar ACL/topics F4 (prepare/saved/…/abort) sin topics legacy
+  7. Confirmar ACL/topics F4 (prepare/saved/…/abort) sin topics legacy
      credentials/ack.
 
 --------------------------------------------------------------------------------
 5. Validaciones pre-cambio (checklist)
 
   [ ] Callback Nest alcanzable desde el nodo EMQX lab.
-  [ ] Header secreto verificado (401/deny sin secreto).
+  [ ] Bearer inválido verificado como HTTP 403 (error de configuración).
+  [ ] Secret Nest ausente verificado como HTTP 404 (error de configuración).
+  [ ] Credencial inválida normal verificada como HTTP 200 + result=deny.
+  [ ] HTTP authenticator es el único efectivo: sin built-in, fallback ni anónimo.
   [ ] Relojes/proof no dependen de timestamps del payload device.
   [ ] Plan de rollback escrito y ensayable.
   [ ] Observabilidad: logs Nest sin password ni hashes.
@@ -117,7 +141,9 @@ Paso C — Verificación mínima lab
 
   [ ] Devices lab conectan con password actual.
   [ ] Deny con password erróneo.
-  [ ] Built-in ya no es autoridad efectiva del listener de devices (lab).
+  [ ] Bearer inválido impide la conexión MQTT.
+  [ ] Nest caído o inalcanzable impide la conexión MQTT.
+  [ ] Built-in, fallback y acceso anónimo permanecen deshabilitados.
   [ ] Flag sigue false en cualquier entorno “casi-prod” hasta OK externo.
   [ ] No aparecen topic writes retain=true de credenciales.
   [ ] Smoke placa + TLS (VALIDATION_PENDING del contrato) planificado aparte.
@@ -141,6 +167,8 @@ Abortar y NO continuar hacia prod si:
 
   - HTTP authenticator no alcanza Nest o timeout sistemático;
   - allow/deny inconsistente respecto a hashes BD;
+  - el cliente MQTT conecta con Bearer inválido o con Nest caído/inaccesible;
+  - existe built-in, fallback u acceso anónimo efectivo durante la validación;
   - se detecta dependencia de Mosquitto passwd para “probar” gracia dual-hash;
   - se planea enable del flag sin smoke placa TLS;
   - se pide aplicar este runbook directamente sobre EMQX cloud desde el slice C8.
