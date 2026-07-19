@@ -1,5 +1,6 @@
 #include "OtaManager.h"
 #include "OtaEligibility.h"
+#include "OtaEligibilitySignals.h"
 #include "OtaRemoteConfirmStore.h"
 #include "OtaManifestVerify.h"
 #include "OtaManifestCanonical.h"
@@ -40,18 +41,8 @@ void OtaManager::setEligibilitySources(ReactorFSM* fsm,
 }
 
 bool OtaManager::passEligibilityGateOrSkip(const char* updateId) {
-    OtaEligibility::Inputs inputs;
-    if (!_runtimeReady || _fsm == nullptr || _heater == nullptr || _pump == nullptr) {
-        inputs.runtimeReady = false;
-    } else {
-        inputs.runtimeReady = true;
-        inputs.state = _fsm->state();
-        inputs.heaterOn = _heater->isOn();
-        inputs.pumpActive = _pump->isActive();
-        inputs.commissioning =
-            (_fsm->sensorMode() == SensorMode::Commissioning);
-    }
-
+    const OtaEligibility::Inputs inputs =
+        OtaEligibility::collectInputs(_fsm, _heater, _pump, _runtimeReady);
     const OtaEligibility::Result result = OtaEligibility::derive(inputs);
     if (result.value == OtaEligibility::Value::Idle) {
         return true;

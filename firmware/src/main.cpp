@@ -17,6 +17,7 @@
 #include "config/WifiCredentials.h"
 #include "provision/Provisioning.h"
 #include "ota/OtaManager.h"
+#include "ota/OtaEligibilitySignals.h"
 #include "ota/SafeIoBootstrap.h"
 #include "ota/OtaLocalHealthcheck.h"
 #include "ota/OtaBootConfirmOrder.h"
@@ -541,12 +542,23 @@ void loop() {
     if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
         lastHeartbeatMs = now;
         if (mqtt.connected()) {
+            // T046: elegibilidad OTA en HB (receivedAt lo asigna el backend).
+            const OtaEligibility::Inputs otaIn =
+                OtaEligibility::collectInputs(&fsm, &heater, &pump, true);
+            const OtaEligibility::Result otaRes = OtaEligibility::derive(otaIn);
+            const char* eligibility = OtaEligibility::valueWire(otaRes.value);
+            const char* reasons[OtaEligibility::kMaxReasons] = {};
+            for (uint8_t i = 0; i < otaRes.reasonCount; ++i) {
+                reasons[i] = OtaEligibility::reasonWire(otaRes.reasons[i]);
+            }
             mqtt.publishHeartbeat(
                 FIRMWARE_VERSION,
                 ESP.getFreeHeap(),
                 now / 1000,
-                runtimeCfg.configVersion
-            );
+                runtimeCfg.configVersion,
+                eligibility,
+                reasons,
+                otaRes.reasonCount);
         }
     }
 

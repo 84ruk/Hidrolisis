@@ -169,6 +169,12 @@
   - **Hecho (2026-07-19):** post-update no-auto-resume contract; 2/2 post-update boot PASS; 2/2 actuator safe-begin PASS
   - **Detenerse si:** se reanuda setpoint no-cero tras OTA automáticamente
 
+- [x] **T046** — Firmware: publicar otaEligibility (+ reasons) en heartbeat existente
+  - **Gate:** T045 (contratos T040a / T042)
+  - **Alcance:** edge only; topic/QoS/ACL heartbeat sin cambio; reutilizar `OtaEligibility::derive` + collector compartido; fail-closed `unknown`+`edge_state_unknown` si fuentes null o `!runtimeReady`; no publicar `receivedAt` (lo genera T042)
+  - **Hecho (2026-07-19):** 6/6 heartbeat eligibility native PASS; 19/19 eligibility PASS; 11/11 local revalidate PASS; dev build PASS; max payload 396/512 B
+  - **Detenerse si:** se publica `idle` sin sources; se toca Prisma/ACL/021/026; se inventa `receivedAt` en edge
+
 ---
 
 ## Phase 5 — Canary, ACL, idempotencia, recovery (impl)

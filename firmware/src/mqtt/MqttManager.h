@@ -86,7 +86,10 @@ public:
     void publishHeartbeat(const char* firmwareVersion,
                           uint32_t freeHeapBytes,
                           uint32_t uptimeSeconds,
-                          int configVersion);
+                          int configVersion,
+                          const char* otaEligibility,
+                          const char* const* otaReasons,
+                          uint8_t otaReasonCount);
 
     /**
      * Publica ACK de config en reactor/{deviceId}/config/ack (QoS 1).
