@@ -74,7 +74,7 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 
 - [ ] CHK060 Tests manifest/firma/hash/anti-rollback
 - [ ] CHK061 Tests gates backend y firmware
-- [ ] CHK062 Tests confirmación / timeout / rollback
+- [x] CHK062 Tests confirmación / timeout / rollback — `ota-confirm.e2e-spec.ts` (T026) + unit máquina/watchdog; lab B1c PASS_ROLLBACK
 - [ ] CHK063 Tests ACL, tenant, idempotencia
 - [x] CHK064 tasks.md incluye Gate y “Detenerse si” por tarea de impl
 

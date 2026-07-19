@@ -91,8 +91,9 @@
   - **Hecho:** `OtaService.expirePendingConfirmations` + `pendingConfirmationAt`; timeout 15 min ADR-B1; detail `remote_confirmation_timed_out`; no `otaFailureCount` / no afirma rollback. Migración `20260719114500_ota_pending_confirmation_at` (local OK; prod solo con orden humana).
   - **Detenerse si:** timeout hardcodeado distinto al documentado; o `timed_out` se documenta como “device rolled back”
 
-- [ ] **T026** — E2E: confirmación OK; timeout; regresión sin MQTT de movimiento
+- [x] **T026** — E2E: confirmación OK; timeout; regresión sin MQTT de movimiento
   - **Gate:** T022–T025
+  - **Hecho:** `test/e2e/ota-confirm.e2e-spec.ts` — CONFIRMED / TIMED_OUT (≠ rollback) / ROLLED_BACK; assert sin publish a `/command` ni topics de proceso.
   - **Detenerse si:** falla aislamiento o se toca 021
 
 ---
