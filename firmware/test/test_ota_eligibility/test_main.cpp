@@ -259,7 +259,8 @@ void test_t048_pilot_commissioning_preheat_never_idle() {
   in.state = ReactorState::PREHEAT;
   const auto r = OtaEligibility::derive(
       in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
-  assertBothReasons(r);
+  assertSingleReason(r, OtaEligibility::Value::Active,
+                     OtaEligibility::ReasonCode::EdgeStateActive);
 }
 
 void test_t048_pilot_commissioning_heater_never_idle() {
@@ -267,7 +268,8 @@ void test_t048_pilot_commissioning_heater_never_idle() {
   in.heaterOn = true;
   const auto r = OtaEligibility::derive(
       in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
-  assertBothReasons(r);
+  assertSingleReason(r, OtaEligibility::Value::Active,
+                     OtaEligibility::ReasonCode::EdgeStateActive);
 }
 
 void test_t048_pilot_commissioning_pump_never_idle() {
@@ -275,7 +277,8 @@ void test_t048_pilot_commissioning_pump_never_idle() {
   in.pumpActive = true;
   const auto r = OtaEligibility::derive(
       in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
-  assertBothReasons(r);
+  assertSingleReason(r, OtaEligibility::Value::Active,
+                     OtaEligibility::ReasonCode::EdgeStateActive);
 }
 
 void test_t048_pilot_runtime_invalid_never_idle() {

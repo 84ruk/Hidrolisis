@@ -187,6 +187,18 @@
   - **Hecho (2026-07-19):** `CommissioningPolicy` en derive; `deriveFromSources` compartido HB+gate; env PlatformIO `lab_ota_sensorless`; contrato §6 actualizado; tests native T048
   - **Detenerse si:** se oculta commissioning poniendo `false`; se habilita en `dev`/`prod`/`lab_ota_signed`; o se configura por MQTT/NVS
 
+- [x] **T049** — Firmware: `pumpMqtt` mid-OTA + sesión no reentrante (TOCTOU / concurrencia MQTT)
+  - **Gate:** T044, T048; OK humano; ver `T049_MQTT_PUMP_DURING_OTA_REVIEW.md`
+  - **Por qué no es T048:** `pumpMqtt()` cambia comportamiento productivo (drenar MQTT desde el callback OTA bloqueante). Es slice de concurrencia, no solo política piloto.
+  - **Alcance:**
+    - Ventana `pumpMqtt` pre-`Update.begin` + revalidación mid-download
+    - `OtaSessionGate`: segundo `ota/trigger` → `skipped`/`ota_in_progress` sin otra descarga
+    - START/STOP (command path) atendibles durante descarga; no inician OTA
+    - Piloto: commissioning + fase/salida activa → razón primaria `edge_state_active`
+    - Evidencia lab: camino permitido 1.0.5 (idle→CONFIRMED) ≠ TOCTOU; TOCTOU PASS = 1.0.5→1.0.6 skip `edge_state_active`
+  - **Hecho (2026-07-19):** pump commands-only; `OtaSessionGate` RAII; ingress bloquea config/credentials/ota; native 9/9 session_gate; TOCTOU lab PASS; OK humano
+  - **Detenerse si:** se permite OTA concurrente/recursiva; se toca 021/026/backend ACL; o se confunde apply 1.0.5 con PASS de carrera
+
 ---
 
 ## Phase 5 — Canary, ACL, idempotencia, recovery (impl)
@@ -237,7 +249,8 @@ T001–T003 (023-A)
          │    ├─ T041–T042 (backend gate tests + enforce)
          │    ├─ T043–T046 (edge revalidate + eligibility HB)
          │    ├─ T047 (Device.status reconcile / no sticky UPDATING)
-         │    └─ T048 (piloto sensorless AllowCommissioningWhenOtherwiseIdle)
+         │    ├─ T048 (piloto sensorless AllowCommissioningWhenOtherwiseIdle)
+         │    └─ T049 (pumpMqtt mid-OTA + OtaSessionGate / TOCTOU)
          └─ T050–T054 (rollout)
               └─ T060–T061
 ```

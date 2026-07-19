@@ -112,7 +112,7 @@ inline void pushReason(Result& out, ReasonCode code) {
  * Precedencia T014 §6 / T040.2 (+ T048 política):
  * 1) !runtimeReady | estado desconocido → unknown
  * 2) commissioning + BlockCommissioning → active (+ edge si proceso/salida)
- * 2b) commissioning + Allow…Idle + proceso/salida → active (ambas razones)
+ * 2b) commissioning + Allow…Idle + proceso/salida → active + edge_state_active (primaria)
  * 2c) commissioning + Allow…Idle + otherwise idle → continuar (puede ser idle)
  * 3) heater | pump → active
  * 4) FSM proceso (incl. PRECHECK) → active
@@ -143,9 +143,10 @@ inline Result derive(
     }
     // AllowCommissioningWhenOtherwiseIdle: no ocultar commissioning=false.
     // Solo omitir el bloqueo temprano si otherwise idle.
+    // Si hay proceso/salida, el bloqueo real es edge_state_active (commissioning
+    // solo no bastaría para impedir idle en este perfil) → razón primaria edge.
     if (processActive) {
       out.value = Value::Active;
-      pushReason(out, ReasonCode::CommissioningActive);
       pushReason(out, ReasonCode::EdgeStateActive);
       return out;
     }

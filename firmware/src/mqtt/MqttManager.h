@@ -66,6 +66,13 @@ public:
 
     void loop();
 
+    /**
+     * T049: cuando true, mqttCallback solo despacha `command`.
+     * Usado exclusivamente por OtaManager::pumpMqtt() (RAII por llamada).
+     */
+    void setOtaPumpIngress(bool commandsOnly) { _otaPumpIngress = commandsOnly; }
+    bool otaPumpIngress() const { return _otaPumpIngress; }
+
     bool connected() { return _client.connected(); }
 
     void setCommandHandler(CommandHandler handler)           { _commandHandler      = handler; }
@@ -128,6 +135,9 @@ private:
     ConfigHandler       _configHandler;
     CredentialsHandler  _credentialsHandler;
     OtaHandler          _otaHandler;
+
+    /** T049: restringe callback a command durante pumpMqtt mid-OTA. */
+    bool _otaPumpIngress = false;
 
     const char* _ssid         = nullptr;
     const char* _wifiPassword = nullptr;

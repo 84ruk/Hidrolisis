@@ -116,7 +116,8 @@ Señales de entrada (solo lectura):
 | Heater ON o pump activa, sin importar FSM | `active` | `["edge_state_active"]` |
 | Commissioning + política **BlockCommissioning** (default: `dev` / `prod` / `lab_ota_signed`) | `active` | `["commissioning_active"]` — y **ambas** razones si también hay proceso/salida activa |
 | Commissioning + **AllowCommissioningWhenOtherwiseIdle** (solo `lab_ota_sensorless` / `PILOT_SENSORLESS_OTA=1`) y FSM ∈ {IDLE, COMPLETE}, heater OFF, pump inactiva, runtime listo | `idle` | `[]` — `commissioning` sigue **true** (no se oculta) |
-| Commissioning + Allow…Idle + PREHEAT / heater ON / pump activa / runtime inválido / estado desconocido | nunca `idle` | fail-closed (`active`+razones o `unknown`) |
+| Commissioning + Allow…Idle + PREHEAT / heater ON / pump activa | `active` | `["edge_state_active"]` (razón primaria del bloqueo; commissioning solo no impediría idle en este perfil) |
+| Commissioning + Allow…Idle + runtime inválido / estado desconocido | nunca `idle` | fail-closed (`unknown`) |
 
 ### Notas normativas de la matriz
 
@@ -136,7 +137,7 @@ Evaluar en este orden (primera condición aplicable gana la clasificación base;
      → active + commissioning_active
      (+ edge_state_active si heater ON, pump activa, o FSM proceso)
 2b) Commissioning + AllowCommissioningWhenOtherwiseIdle + proceso/salida activa
-     → active + commissioning_active + edge_state_active
+     → active + edge_state_active
 2c) Commissioning + Allow…Idle + otherwise idle → continuar (no early-return)
 3) Heater ON o pump activa
      → active + edge_state_active
@@ -183,5 +184,6 @@ Al conectar el **primer** path no-cero de 026, la integración al proveedor de e
 | **T041** | Tests backend del gate (sin renombrar; independiente de T040a). |
 | **T042+** | Enforce backend / edge / post-update. |
 | **T048** | Política piloto sensorless (`AllowCommissioningWhenOtherwiseIdle`) — solo `lab_ota_sensorless`. |
+| **T049** | `pumpMqtt` mid-OTA + sesión no reentrante; en piloto, commissioning+proceso → razón primaria `edge_state_active`. |
 
 T040 **requiere** este documento (incl. matriz T040.2) como gate de decisión.

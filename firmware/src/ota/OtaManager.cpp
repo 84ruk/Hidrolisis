@@ -57,6 +57,20 @@ bool OtaManager::passEligibilityGateOrSkip(const char* updateId) {
     return false;
 }
 
+/**
+ * T049: drena MQTT en modo commands-only.
+ * No despacha config/credentials/ota → no reentra handleTrigger ni muta
+ * sensorMode mid-session. START/STOP sí actualizan FSM/actuadores antes del gate.
+ */
+void OtaManager::pumpMqtt() {
+    if (_mqtt == nullptr) {
+        return;
+    }
+    _mqtt->setOtaPumpIngress(true);
+    _mqtt->loop();
+    _mqtt->setOtaPumpIngress(false);
+}
+
 // ─── Boot confirmation / rollback (023-B1b / B1c) ─────────────────────────────
 
 static const char* otaImgStateName(esp_ota_img_states_t state) {
@@ -278,6 +292,16 @@ static bool otaTimeValidAndNowIso(char* nowIso, size_t nowIsoCap) {
 void OtaManager::handleTrigger(const JsonDocument& doc) {
     const char* url = doc["url"] | "";
     const char* signature = doc["signature"] | "";
+    const char* updateIdHint = doc["updateId"] | "";
+
+    // T049: anti-reentrada — pumpMqtt puede reentregar ota/trigger mid-download.
+    if (_otaSession.inProgress()) {
+        LOG_INFO("[OTA] Trigger rechazado — sesión OTA en curso (no reentrada)\n");
+        if (updateIdHint[0] != '\0') {
+            publishStatus(updateIdHint, "skipped", "ota_in_progress");
+        }
+        return;
+    }
 
     ota_manifest::ManifestFields fields{};
     if (!ota_manifest::extractFieldsFromTrigger(doc, &fields)) {
@@ -383,17 +407,26 @@ void OtaManager::handleTrigger(const JsonDocument& doc) {
         return;
     }
 
-    publishStatus(fields.updateId, "downloading");
+    // Poseer sesión solo durante download/apply (validaciones previas no bloquean).
+    if (!_otaSession.tryEnter()) {
+        LOG_INFO("[OTA] Trigger rechazado — carrera al entrar sesión OTA\n");
+        publishStatus(fields.updateId, "skipped", "ota_in_progress");
+        return;
+    }
+    {
+        ota_session::ScopedEnter hold(_otaSession);
+        publishStatus(fields.updateId, "downloading");
 
-    const bool ok = downloadAndApply(
-        url,
-        fields.sha256,
-        fields.updateId,
-        fields.sizeBytes,
-        static_cast<uint32_t>(fields.versionInt));
+        const bool ok = downloadAndApply(
+            url,
+            fields.sha256,
+            fields.updateId,
+            fields.sizeBytes,
+            static_cast<uint32_t>(fields.versionInt));
 
-    if (!ok) {
-        LOG_INFO("[OTA] Proceso OTA fallido — firmware anterior intacto\n");
+        if (!ok) {
+            LOG_INFO("[OTA] Proceso OTA fallido — firmware anterior intacto\n");
+        }
     }
 }
 
@@ -424,6 +457,13 @@ static bool otaFinishDownload(HTTPClient& http,
     }
 
     LOG_INFO("[OTA] Descargando %d bytes...\n", contentLength);
+
+    // Ventana TOCTOU: tras status "downloading", permitir START→PRECHECK vía MQTT
+    // antes de Update.begin (OTA corre dentro del callback MQTT y bloquea el loop).
+    for (int i = 0; i < 150; ++i) {
+        self->pumpMqtt();
+        delay(10);
+    }
 
     // T044: revalidación local inmediatamente antes de Update.begin (T014 §4).
     if (!self->passEligibilityGateOrSkip(updateId)) {
@@ -456,6 +496,17 @@ static bool otaFinishDownload(HTTPClient& http,
     int lastPct = -1;
 
     while (http.connected() && written < contentLength) {
+        self->pumpMqtt();
+        // Revalidación continua: proceso iniciado mid-download → abort sin apply.
+        if ((written % (OTA_CHUNK_SIZE * 8)) < OTA_CHUNK_SIZE) {
+            if (!self->passEligibilityGateOrSkip(updateId)) {
+                Update.abort();
+                http.end();
+                mbedtls_sha256_free(&sha256ctx);
+                return false;
+            }
+        }
+
         const size_t available = stream->available();
         if (available == 0) {
             delay(1);

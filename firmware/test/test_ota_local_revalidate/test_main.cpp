@@ -136,7 +136,7 @@ void test_t048_pilot_commissioning_preheat_skips() {
   runPreUpdateBeginRevalidate(
       in, g_updater, g_sink,
       OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
-  assertSkipped("commissioning_active");
+  assertSkipped("edge_state_active");
 }
 
 void test_t048_pilot_commissioning_heater_skips() {
@@ -147,7 +147,7 @@ void test_t048_pilot_commissioning_heater_skips() {
   runPreUpdateBeginRevalidate(
       in, g_updater, g_sink,
       OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
-  assertSkipped("commissioning_active");
+  assertSkipped("edge_state_active");
 }
 
 void test_t048_pilot_runtime_not_ready_skips() {

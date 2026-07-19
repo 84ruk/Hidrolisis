@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include "../config.h"
+#include "OtaSessionGate.h"
 
 // Forward declaration — evita circular include con MqttManager
 class MqttManager;
@@ -129,12 +130,23 @@ public:
      */
     bool passEligibilityGateOrSkip(const char* updateId);
 
+    /**
+     * T049: procesa MQTT entrante (p.ej. START/STOP) mientras OTA bloquea el loop.
+     * No inicia OTA por sí mismo; un segundo ota/trigger reentrante es rechazado
+     * por `_otaSession` dentro de handleTrigger.
+     */
+    void pumpMqtt();
+
+    /** true mientras downloadAndApply (o su scope de sesión) está activo. */
+    bool isOtaSessionActive() const { return _otaSession.inProgress(); }
+
 private:
     MqttManager* _mqtt = nullptr;
     ReactorFSM*  _fsm = nullptr;
     Heater*      _heater = nullptr;
     DosingPump*  _pump = nullptr;
     bool         _runtimeReady = false;
+    ota_session::Gate _otaSession;
 
     /**
      * Descarga el firmware desde `url`, verifica SHA256 en streaming,

@@ -57,7 +57,7 @@ inline void runPreUpdateBeginRevalidate(
 
   const char* primaryDetail = "edge_state_unknown";
   if (result.reasonCount > 0) {
-    // Orden congelado T040a: commissioning precede a edge_state_active en reasons[0].
+    // Razón primaria = reasons[0] (piloto+proceso → edge_state_active).
     primaryDetail = OtaEligibility::reasonWire(result.reasons[0]);
   }
   sink.publish("skipped", primaryDetail);

@@ -2,6 +2,7 @@
 #include "topics.h"
 #include "../config.h"
 #include "../ota/OtaEligibilitySignals.h"
+#include "../ota/OtaMqttPumpIngress.h"
 #include <time.h>
 
 // ─── Singleton estático ────────────────────────────────────────────────────────
@@ -52,6 +53,19 @@ void MqttManager::mqttCallback(char* topic, byte* payload, unsigned int length) 
             cmd[i] = '\0';
             _instance->_commandHandler(cmd, doc);
         }
+    } else if (_instance->_otaPumpIngress) {
+        // T049: mid-OTA pump — solo command. No config/credentials/ota.
+        ota_mqtt_pump::TopicKind kind = ota_mqtt_pump::TopicKind::Other;
+        if (topicStr == topicConfig(id)) {
+            kind = ota_mqtt_pump::TopicKind::Config;
+        } else if (topicStr == topicCredentials(id)) {
+            kind = ota_mqtt_pump::TopicKind::Credentials;
+        } else if (topicStr == topicOtaTrigger(id)) {
+            kind = ota_mqtt_pump::TopicKind::OtaTrigger;
+        }
+        (void)kind;
+        LOG_INFO("[MQTT] OTA-pump: ignorado topic=%s (solo command)\n", topic);
+        return;
     } else if (topicStr == topicConfig(id)) {
         _instance->handleConfig(doc);
     } else if (topicStr == topicCredentials(id)) {
