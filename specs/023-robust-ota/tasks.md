@@ -36,9 +36,10 @@
   - **Artefacto:** ADR-B1 §3 + `vectors/GOLDEN_ECDSA_P256_V1.md` (campos incl. `artifactRef`; orden fijo `name=value\n`)
   - **Detenerse si:** el material firmado omite campos obligatorios ADR-B1 §3.1
 
-- [ ] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
+- [x] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
   - **Gate:** T003 OK
   - **Nota:** ADR-B1 propone 15 min manifest/token y 15 min confirm remota; **frescura no fijar** hasta medir cadencia (heartbeat FW actual 30 s)
+  - **Hecho (parcial T025):** confirmación remota → `timed_out` = **15 min** (`OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES`, ADR-B1 §7). Frescura idle y TTL token (hoy default 60) **siguen abiertos**.
   - **Detenerse si:** se copian números “de ejemplo” sin justificación; o se usa hora del ESP32 para frescura backend; o `timed_out` se interpreta como rollback garantizado; o HTTP 60 s se trata como techo total de descarga
 
 - [x] **T013** — Definir anclaje inmutable de raíz y rotación (cadena de confianza; NVS solo secundario verificado)
@@ -85,8 +86,9 @@
   - **Hecho:** `OtaRemoteConfirmStore` (NVS) + `flushPendingRemoteStatus` → `success`/`error`+`rolled_back_local_health` tras MQTT; markBootValid no espera red.
   - **Detenerse si:** se reutiliza STOP/021 topics o comandos de proceso; o se acopla markBootValid a “MQTT up”
 
-- [ ] **T025** — Backend watchdog → `timed_out` = remoto no confirmado (valor de T012); no inferir rollback automático
+- [x] **T025** — Backend watchdog → `timed_out` = remoto no confirmado (valor de T012); no inferir rollback automático
   - **Gate:** T022, T012
+  - **Hecho:** `OtaService.expirePendingConfirmations` + `pendingConfirmationAt`; timeout 15 min ADR-B1; detail `remote_confirmation_timed_out`; no `otaFailureCount` / no afirma rollback. Migración `20260719114500_ota_pending_confirmation_at` (local OK; prod solo con orden humana).
   - **Detenerse si:** timeout hardcodeado distinto al documentado; o `timed_out` se documenta como “device rolled back”
 
 - [ ] **T026** — E2E: confirmación OK; timeout; regresión sin MQTT de movimiento

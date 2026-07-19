@@ -126,6 +126,11 @@ export const envSchema = Joi.object({
   }),
   // Tiempo de expiración del token de descarga OTA en minutos.
   OTA_TOKEN_EXPIRY_MINUTES: Joi.number().integer().min(5).default(60),
+  // Ventana de confirmación remota tras PENDING_CONFIRMATION (ADR-B1 §7 / T025).
+  // Default 15 min. timed_out ≠ rollback garantizado.
+  OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES: Joi.number().integer().min(1).default(15),
+  // Intervalo del watchdog que marca timed_out (mín. 10 s; default 60 s).
+  OTA_CONFIRM_WATCHDOG_INTERVAL_MS: Joi.number().integer().min(10_000).default(60_000),
 
   // ── CORS ──────────────────────────────────────────────────────────────────
   // URL base del frontend. En producción es obligatoria y restringe CORS.

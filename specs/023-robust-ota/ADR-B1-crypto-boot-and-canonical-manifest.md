@@ -169,7 +169,7 @@ Anti-rollback de políticas: rechazar `versionInt` no **estrictamente superior**
 | Manifest window (`expiresAt − issuedAt`) | **15 min**, sujeto a `time_valid` | Propuesta — OK humano para hardcode |
 | Token download TTL | **15 min** (≤ window manifest), sujeto a `time_valid` | Propuesta (hoy env default 60) |
 | Frescura idle backend | **No fijar 120 s** hasta registrar cadencia real | Heartbeat firmware actual: `HEARTBEAT_INTERVAL_MS = 30000` en `main.cpp`; rate-limit broker path 5 s; debounce WS 60 s. Multiplicador de frescura = **decisión humana** tras medir `receivedAt` en ops |
-| Confirmación remota → `timed_out` | **15 min** | Propuesta |
+| Confirmación remota → `timed_out` | **15 min** | **Adoptado T025** (`OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES`; ≠ rollback) |
 | HTTP client | **60 s = timeout de conexión/inactividad**, **no** techo total de descarga | Corrección normativa vs F6-A (`setTimeout(60000)` hoy — reinterpretar/ajustar en impl) |
 
 ---

@@ -494,9 +494,12 @@ model OtaDeployment {
   detail      String?
 
   deployedAt  DateTime  @default(now()) @map("deployed_at")
+  /// Inicio de ventana confirmación remota (status → PENDING_CONFIRMATION).
+  pendingConfirmationAt DateTime? @map("pending_confirmation_at")
   completedAt DateTime? @map("completed_at")
 
   @@index([deviceId])
   @@index([status])
+  @@index([status, pendingConfirmationAt])
   @@map("ota_deployments")
 }

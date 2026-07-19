@@ -49,6 +49,10 @@ export default () => {
       storagePath:        value.OTA_STORAGE_PATH as string | undefined,
       baseUrl:            value.OTA_BASE_URL as string,
       tokenExpiryMinutes: value.OTA_TOKEN_EXPIRY_MINUTES as number,
+      remoteConfirmTimeoutMinutes:
+        value.OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES as number,
+      confirmWatchdogIntervalMs:
+        value.OTA_CONFIRM_WATCHDOG_INTERVAL_MS as number,
     },
     CONFIG_ACK_TIMEOUT_MS: value.CONFIG_ACK_TIMEOUT_MS,
     CONFIG_RETRY_INTERVAL_MS: value.CONFIG_RETRY_INTERVAL_MS,

@@ -4,11 +4,13 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
-import { OtaDeployStatus } from '@prisma/client';
+import { DeviceStatus, OtaDeployStatus } from '@prisma/client';
 import { createHash, randomBytes } from 'crypto';
 import { createReadStream, existsSync } from 'fs';
 import { mkdir, unlink, writeFile } from 'fs/promises';
@@ -23,13 +25,22 @@ import {
   isOtaDeploySuccess,
   resolveOtaDeployStatusUpdate,
 } from './ota-deploy-status.machine';
+import {
+  isRemoteConfirmTimedOut,
+  OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES,
+  OTA_REMOTE_CONFIRM_TIMEOUT_MS,
+  OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL,
+} from './ota-remote-confirm.policy';
 
 @Injectable()
-export class OtaService {
+export class OtaService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OtaService.name);
   private readonly storagePath: string;
   private readonly baseUrl: string;
   private readonly tokenExpiryMinutes: number;
+  private readonly remoteConfirmTimeoutMs: number;
+  private readonly confirmWatchdogIntervalMs: number;
+  private confirmWatchdogTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -40,6 +51,35 @@ export class OtaService {
       this.config.get<string>('ota.storagePath') ?? join(process.cwd(), 'ota-uploads');
     this.baseUrl           = this.config.get<string>('ota.baseUrl')!;
     this.tokenExpiryMinutes = this.config.get<number>('ota.tokenExpiryMinutes') ?? 60;
+
+    const confirmMinutes =
+      this.config.get<number>('ota.remoteConfirmTimeoutMinutes') ??
+      OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES;
+    this.remoteConfirmTimeoutMs =
+      confirmMinutes > 0
+        ? confirmMinutes * 60 * 1000
+        : OTA_REMOTE_CONFIRM_TIMEOUT_MS;
+
+    const watchdogMs = this.config.get<number>('ota.confirmWatchdogIntervalMs');
+    this.confirmWatchdogIntervalMs =
+      watchdogMs && watchdogMs >= 10_000 ? watchdogMs : 60_000;
+  }
+
+  onModuleInit(): void {
+    this.confirmWatchdogTimer = setInterval(() => {
+      void this.expirePendingConfirmations();
+    }, this.confirmWatchdogIntervalMs);
+    this.confirmWatchdogTimer.unref?.();
+    this.logger.log(
+      `OTA confirm watchdog cada ${this.confirmWatchdogIntervalMs}ms; timeout remoto=${this.remoteConfirmTimeoutMs}ms (timed_out ≠ rollback)`,
+    );
+  }
+
+  onModuleDestroy(): void {
+    if (this.confirmWatchdogTimer) {
+      clearInterval(this.confirmWatchdogTimer);
+      this.confirmWatchdogTimer = undefined;
+    }
   }
 
   // ──────────────────────────────────────────────────────────────────────────────
@@ -354,6 +394,9 @@ export class OtaService {
         status:      newStatus,
         detail:      detail ?? null,
         completedAt: resolved.terminal ? new Date() : undefined,
+        ...(newStatus === OtaDeployStatus.PENDING_CONFIRMATION && {
+          pendingConfirmationAt: new Date(),
+        }),
       },
     });
 
@@ -383,5 +426,66 @@ export class OtaService {
     this.logger.log(
       `OTA status actualizado — device="${deviceId}" updateId="${updateId}" status="${newStatus}"${detail ? ` detail="${detail}"` : ''}`,
     );
+  }
+
+  /**
+   * Watchdog T025: PENDING_CONFIRMATION vencida → TIMED_OUT.
+   * Significa “confirmación remota no recibida”; NO marca rollback ni incrementa
+   * otaFailureCount.
+   */
+  async expirePendingConfirmations(now: Date = new Date()): Promise<number> {
+    const pending = await this.prisma.otaDeployment.findMany({
+      where: { status: OtaDeployStatus.PENDING_CONFIRMATION },
+      select: {
+        id: true,
+        updateId: true,
+        deviceId: true,
+        pendingConfirmationAt: true,
+      },
+    });
+
+    let expired = 0;
+    for (const row of pending) {
+      if (
+        !isRemoteConfirmTimedOut(
+          row.pendingConfirmationAt,
+          now,
+          this.remoteConfirmTimeoutMs,
+        )
+      ) {
+        continue;
+      }
+
+      const updated = await this.prisma.otaDeployment.updateMany({
+        where: {
+          id: row.id,
+          status: OtaDeployStatus.PENDING_CONFIRMATION,
+        },
+        data: {
+          status: OtaDeployStatus.TIMED_OUT,
+          detail: OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL,
+          completedAt: now,
+        },
+      });
+
+      if (updated.count === 0) {
+        continue;
+      }
+
+      expired += 1;
+
+      // Sale de UPDATING; heartbeat recalculará ONLINE/STALE/OFFLINE.
+      // No incrementar otaFailureCount: timed_out ≠ fallo/rollback local.
+      await this.prisma.device.updateMany({
+        where: { deviceId: row.deviceId, status: DeviceStatus.UPDATING },
+        data: { status: DeviceStatus.OFFLINE },
+      });
+
+      this.logger.warn(
+        `OTA timed_out (remoto no confirmado, ≠ rollback) — device="${row.deviceId}" updateId="${row.updateId}"`,
+      );
+    }
+
+    return expired;
   }
 }
