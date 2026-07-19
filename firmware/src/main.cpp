@@ -20,6 +20,7 @@
 #include "ota/SafeIoBootstrap.h"
 #include "ota/OtaLocalHealthcheck.h"
 #include "ota/OtaBootConfirmOrder.h"
+#include "ota/OtaRemoteConfirmStore.h"
 
 // ─── Instancias globales ───────────────────────────────────────────────────────
 static TemperatureSensor tempSensor;
@@ -38,6 +39,7 @@ static RuntimeConfig runtimeCfg;
 
 static unsigned long lastTelemetryMs  = 0;
 static unsigned long lastHeartbeatMs  = 0;
+static bool          s_otaRemoteFlushed = false;
 
 #define HEARTBEAT_INTERVAL_MS  30000UL  // 30 segundos
 
@@ -327,6 +329,7 @@ void setup() {
             OtaManager::markBootValid();
             LOG_INFO("[OTA] Boot local confirmado (sin depender de red)\n");
             OtaManager::logRunningImageIdentity();  // debe reportar VALID tras confirm
+            // Confirm remota (T024): updateId ya en NVS desde apply; flush tras MQTT up.
         } else {
 #ifdef OTA_LAB_FORCE_HEALTH_FAIL
             LOG_INFO("[OTA] LAB: health forzado a FAIL (OTA_LAB_FORCE_HEALTH_FAIL)\n");
@@ -335,6 +338,11 @@ void setup() {
                      safeIoIdle ? 1 : 0,
                      static_cast<int>(nvsResult.status),
                      stabilityOk ? 1 : 0);
+            // Releer updateId guardado en apply; marcar rolled_back antes de reboot.
+            const OtaRemotePending pend = OtaRemoteConfirmStore::load();
+            if (pend.updateId[0] != '\0') {
+                (void)OtaRemoteConfirmStore::saveRolledBack(pend.updateId);
+            }
             OtaManager::markInvalidAndRollbackAndReboot();  // no retorna
         }
     }
@@ -494,6 +502,12 @@ void loop() {
     pollLabOtaSerialCommands();
 #endif
     mqtt.loop();
+
+    // 023-T024: confirm/rolled_back remoto tras health local (cuando MQTT conecta).
+    if (!s_otaRemoteFlushed && mqtt.connected()) {
+        ota.flushPendingRemoteStatus();
+        s_otaRemoteFlushed = true;
+    }
 
     // ── Reconexión tras rotación de credenciales (F4-B) ───────────────────────
     // El flag se activa en handleCredentialsRotation() (dentro del callback MQTT).

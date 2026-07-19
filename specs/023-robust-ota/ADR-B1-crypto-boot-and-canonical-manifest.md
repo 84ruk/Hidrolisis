@@ -197,8 +197,7 @@ NVS: solo keyset **secundario** firmado por la raíz (023-A).
 - Sin Secure Boot, sustitución física de la imagen puede reemplazar la raíz embebida.
 - `time_valid` exige definir fuente de tiempo (SNTP/etc.) en impl — bloqueante para OTA si no hay hora.
 - HTTP inactivity vs download total debe revalidarse en redes lentas.
-- Prueba de banco rollback aún pendiente.
-
+- Prueba de banco rollback: **PASS_ROLLBACK** en DUT lab 2026-07-19 (`specs/023-robust-ota/lab-runs/2026-07-19-b1c-bitacora.md`). Requiere `verifyRollbackLater()` en Arduino.
 ### Out of scope (este ADR)
 - Código OTA, migraciones Prisma, topics nuevos, claves de producción.
 - 021, 026/Modbus/B-06.
@@ -210,7 +209,7 @@ NVS: solo keyset **secundario** firmado por la raíz (023-A).
 
 1. Revisión humana de este ADR.
 2. Verify cruzado del vector golden Node ↔ mbedTLS (lab).
-3. Prueba controlada rollback en S3 no productivo (o waiver explícito documentado).
+3. Prueba controlada rollback en S3 no productivo: **cumplida en banco** (2026-07-19 PASS_ROLLBACK); campo/planta aparte.
 4. Decisión humana de multiplicador de frescura tras cadencia medida.
 5. Slice de código autorizado (paths en B0 §8) — commit separado.
 

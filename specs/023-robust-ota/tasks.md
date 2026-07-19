@@ -73,12 +73,14 @@
   - **Gate:** T021
   - **Detenerse si:** se aplica migración a producción sin orden humana
 
-- [ ] **T023** — Firmware: habilitar rollback bootloader **real** (sdkconfig); healthcheck **local** antes de `markBootValid` (MUST NOT depender de MQTT/Wi‑Fi)
+- [x] **T023** — Firmware: habilitar rollback bootloader **real** (sdkconfig); healthcheck **local** antes de `markBootValid` (MUST NOT depender de MQTT/Wi‑Fi)
   - **Gate:** T020
+  - **Hecho (banco 2026-07-19):** `verifyRollbackLater` + PENDING_VERIFY + health B1b + `PASS_ROLLBACK` (CHK076). Ver `lab-runs/2026-07-19-b1c-bitacora.md`.
   - **Detenerse si:** solo se añade `-D` macro sin CONFIG real; markBootValid al inicio de setup; o pérdida de red provoca rollback de imagen sana
 
-- [ ] **T024** — Firmware: publicar confirmación remota **después** del healthcheck local; reportar rolled_back/failed locales
+- [x] **T024** — Firmware: publicar confirmación remota **después** del healthcheck local; reportar rolled_back/failed locales
   - **Gate:** T023
+  - **Hecho:** `OtaRemoteConfirmStore` (NVS) + `flushPendingRemoteStatus` → `success`/`error`+`rolled_back_local_health` tras MQTT; markBootValid no espera red.
   - **Detenerse si:** se reutiliza STOP/021 topics o comandos de proceso; o se acopla markBootValid a “MQTT up”
 
 - [ ] **T025** — Backend watchdog → `timed_out` = remoto no confirmado (valor de T012); no inferir rollback automático

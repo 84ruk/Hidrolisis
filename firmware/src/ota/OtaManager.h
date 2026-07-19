@@ -105,6 +105,13 @@ public:
      */
     static void logOtaSlotStates();
 
+    /**
+     * 023-T024: si hay informe remoto pendiente en NVS y MQTT está up,
+     * publica ota/status (success / error+rolled_back) y limpia NVS.
+     * No-op sin updateId o sin MQTT. No revierte markBootValid.
+     */
+    void flushPendingRemoteStatus();
+
 private:
     MqttManager* _mqtt = nullptr;
 

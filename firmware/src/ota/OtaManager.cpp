@@ -1,4 +1,5 @@
 #include "OtaManager.h"
+#include "OtaRemoteConfirmStore.h"
 #include "../mqtt/MqttManager.h"
 #include "../mqtt/topics.h"
 #include <HTTPClient.h>
@@ -406,6 +407,8 @@ bool OtaManager::downloadAndApply(const char* url,
     }
 
     LOG_INFO("[OTA] Firmware aplicado — reiniciando en 2 s...\n");
+    // Persistir updateId antes del reboot: confirm remota tras health local (T024).
+    (void)OtaRemoteConfirmStore::saveBootConfirmed(updateId);
     publishStatus(updateId, "rebooting");
 
     // Pequeña pausa para que el ACK MQTT llegue al broker antes del reboot
@@ -414,6 +417,27 @@ bool OtaManager::downloadAndApply(const char* url,
 
     // No llega aquí — ESP.restart() no retorna
     return true;
+}
+
+void OtaManager::flushPendingRemoteStatus() {
+    if (_mqtt == nullptr) {
+        return;
+    }
+
+    const OtaRemotePending pending = OtaRemoteConfirmStore::load();
+    if (pending.kind == OtaRemotePendingKind::None) {
+        return;
+    }
+
+    if (pending.kind == OtaRemotePendingKind::BootConfirmed) {
+        publishStatus(pending.updateId, "success", "boot_confirmed_local");
+        LOG_INFO("[OTA] Confirmación remota publicada (post-health local)\n");
+    } else if (pending.kind == OtaRemotePendingKind::RolledBack) {
+        publishStatus(pending.updateId, "error", "rolled_back_local_health");
+        LOG_INFO("[OTA] Informe remoto rolled_back publicado\n");
+    }
+
+    OtaRemoteConfirmStore::clear();
 }
 
 // ─── publishStatus ────────────────────────────────────────────────────────────
