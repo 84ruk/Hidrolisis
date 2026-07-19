@@ -130,20 +130,29 @@
 
 ## Phase 4 — Gates operativos (impl)
 
-- [ ] **T040** — Autorizar slice “gates idle/fresco”
+- [x] **T040** — Autorizar slice “gates idle/fresco”
   - **Gate:** T014; OK humano
+  - **Hecho (T040.2, 2026-07-19):** matriz FSM/señales + invalidación fail-closed de snapshot + precedencia congeladas en `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md`; commit documental de autorización.
   - **Detenerse si:** se implementa `agitatorIntentActive` sin decisión T014; o se edita lógica Modbus 026
+
+- [ ] **T040a** — Función pura de derivación edge (`otaEligibility`) + tests native
+  - **Gate:** T040 (autorización del slice) + matriz T040.2 en `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md` §6
+  - **Alcance:** solo firmware puro + `firmware/test/…` native; sin Prisma, NestJS, MQTT ACL, 021 ni 026
+  - **Contrato:** enum `ReactorState` (nunca `reactorStateStr`); `idle` ⇒ `reasons []`; `active`/`unknown` ⇒ ≥1 razón; commissioning → `active` + `commissioning_active` (+ `edge_state_active` si proceso/salida activa); no emitir `agitator_intent_active` hasta path 026 real
+  - **Detenerse si:** se inventa idle para PRECHECK; se usa string de estado; se toca Modbus/021/026
 
 - [ ] **T041** — [P] Tests backend: idle fresco → trigger; activo/viejo/desconocido → `gate_skipped`
   - **Gate:** T040
+  - **Nota:** T041 permanece como tests backend del gate; **no** se renombra. T040a es subtarea edge/native paralela bajo el mismo slice.
   - **Detenerse si:** gate usa solo `sensorMode` como idle
 
 - [ ] **T042** — Backend: enforce gate antes de publish trigger + tenant isolation
   - **Gate:** T041
+  - **Contrato snapshot (T040.2):** heartbeat sin campo o con elegibilidad inválida **invalida de inmediato** el snapshot OTA previo (no conserva `idle` anterior); `lastSeenAt` se actualiza igual
   - **Detenerse si:** ADMIN cross-tenant puede deploy
 
 - [ ] **T043** — [P] Tests firmware: revalidación local → `GATE_SKIPPED` sin flash
-  - **Gate:** T040
+  - **Gate:** T040 (y preferible T040a para reutilizar la función pura)
   - **Detenerse si:** skip no es fail-closed
 
 - [ ] **T044** — Firmware: revalidar gates; `sensorMode` bloqueo adicional opcional
@@ -199,7 +208,10 @@ T001–T003 (023-A)
     └─ T010–T015 (023-B)
          ├─ T020–T026 (confirm/rollback)
          ├─ T030–T034 (manifest)  [needs T010–T013]
-         ├─ T040–T045 (gates)     [needs T014]
+         ├─ T040 (authorize gates) [needs T014 + T040.2 matrix]
+         │    ├─ T040a (pure derive + native tests)
+         │    ├─ T041–T042 (backend gate tests + enforce)
+         │    └─ T043–T045 (edge revalidate + post-update)
          └─ T050–T054 (rollout)
               └─ T060–T061
 ```
