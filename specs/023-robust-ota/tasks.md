@@ -159,8 +159,9 @@
   - **Hecho (2026-07-19):** 11 native PASS; pre-Update.begin contract; TOCTOU idle→active skips with zero begin calls
   - **Detenerse si:** skip no es fail-closed
 
-- [ ] **T044** — Firmware: revalidar gates; `sensorMode` bloqueo adicional opcional
+- [x] **T044** — Firmware: revalidar gates; `sensorMode` bloqueo adicional opcional
   - **Gate:** T043
+  - **Hecho (2026-07-19):** gate pre-Update.begin; OtaEligibility::derive; skipped+detail; pio run -e dev SUCCESS; T040a/T043 native PASS
   - **Detenerse si:** sensorMode se documenta como gate de movimiento
 
 - [ ] **T045** — Post-update: limpiar intención de agitación; prohibir auto-resume (contrato + test)

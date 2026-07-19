@@ -429,6 +429,11 @@ void setup() {
     Serial.println("[BOOT] 7 after sensors");
     delay(200);
 
+    // T044: fuentes de elegibilidad OTA vivas (post begin + sensorMode ya aplicado).
+    // runtimeReady no depende de Wi‑Fi/MQTT — solo de que FSM/actuadores existan.
+    ota.setEligibilitySources(&fsm, &heater, &pump);
+    ota.setRuntimeReady(true);
+
     // ── 4. MQTT ───────────────────────────────────────────────────────────────
     mqtt.setCommandHandler(handleCommand);
     mqtt.setConfigHandler(handleConfigPush);

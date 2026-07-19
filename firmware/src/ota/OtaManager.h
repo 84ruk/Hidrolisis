@@ -5,6 +5,9 @@
 
 // Forward declaration — evita circular include con MqttManager
 class MqttManager;
+class ReactorFSM;
+class Heater;
+class DosingPump;
 
 /**
  * Gestiona actualizaciones OTA seguras (Over-The-Air) para el ESP32.
@@ -12,7 +15,7 @@ class MqttManager;
  * Flujo (023 firmado):
  *   1. Backend publica manifest firmado + url (url no firmada).
  *   2. Verifica firma ECDSA, deviceId, time_valid, anti-downgrade — antes de flash.
- *   3. Descarga HTTPS, sizeBytes + SHA256; solo entonces Update.begin.
+ *   3. Descarga HTTPS, sizeBytes + SHA256; revalida elegibilidad local; solo entonces Update.begin.
  *
  * Seguridad:
  *   - SHA256 verificado en streaming antes de marcar la partición como activa.
@@ -22,9 +25,11 @@ class MqttManager;
  *   - En el primer boot del firmware nuevo, llamar markBootValid() para confirmar
  *     que el firmware arrancó correctamente (cancela rollback automático si habilitado).
  *
- * Uso en main.cpp (023-B1b):
+ * Uso en main.cpp (023-B1b / T044):
  *   SafeIoBootstrap → NVS tipado → si PENDING_VERIFY: health → markBootValid
  *   o markInvalidAndRollbackAndReboot. Luego Wi‑Fi/MQTT.
+ *   ota.setEligibilitySources(&fsm, &heater, &pump);
+ *   ota.setRuntimeReady(true);
  *   ota.setMqttManager(&mqtt);
  */
 class OtaManager {
@@ -50,6 +55,18 @@ public:
      * Llamar antes de que llegue cualquier trigger.
      */
     void setMqttManager(MqttManager* mqtt) { _mqtt = mqtt; }
+
+    /**
+     * Punteros no propietarios a fuentes de elegibilidad (T044).
+     * Llamar tras begin() de actuadores y config FSM; antes del handler OTA MQTT.
+     */
+    void setEligibilitySources(ReactorFSM* fsm, Heater* heater, DosingPump* pump);
+
+    /**
+     * Marca que las fuentes locales están vivas para derivar elegibilidad.
+     * Default false. No se infiere de Wi‑Fi/MQTT.
+     */
+    void setRuntimeReady(bool ready) { _runtimeReady = ready; }
 
     /**
      * true si la partición en ejecución está en ESP_OTA_IMG_PENDING_VERIFY.
@@ -104,8 +121,20 @@ public:
      */
     void flushPendingRemoteStatus();
 
+    /**
+     * Revalidación local inmediatamente antes de Update.begin (T044 / T014 §4).
+     * Invocado desde la ruta de descarga (mismo TU). Público para que el helper
+     * estático de finish pueda llamarlo sin friend.
+     * @return true si Idle (permitir flash); false si ya publicó "skipped".
+     */
+    bool passEligibilityGateOrSkip(const char* updateId);
+
 private:
     MqttManager* _mqtt = nullptr;
+    ReactorFSM*  _fsm = nullptr;
+    Heater*      _heater = nullptr;
+    DosingPump*  _pump = nullptr;
+    bool         _runtimeReady = false;
 
     /**
      * Descarga el firmware desde `url`, verifica SHA256 en streaming,

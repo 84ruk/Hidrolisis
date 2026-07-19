@@ -1,4 +1,5 @@
 #include "OtaManager.h"
+#include "OtaEligibility.h"
 #include "OtaRemoteConfirmStore.h"
 #include "OtaManifestVerify.h"
 #include "OtaManifestCanonical.h"
@@ -6,6 +7,9 @@
 #include "OtaRootPublicKeyProvider.h"
 #include "OtaConfirmedStateStore.h"
 #include "OtaHttpsAllowlist.h"
+#include "../actuators/Heater.h"
+#include "../actuators/DosingPump.h"
+#include "../state_machine/ReactorFSM.h"
 #include "../mqtt/MqttManager.h"
 #include "../mqtt/topics.h"
 #include <HTTPClient.h>
@@ -26,6 +30,41 @@ static constexpr size_t OTA_CHUNK_SIZE = 4096;
 // Timeout HTTP para la descarga del firmware (ms). 60 s es conservador para
 // firmwares de ~1.9 MB sobre WiFi doméstico.
 static constexpr int OTA_HTTP_TIMEOUT_MS = 60000;
+
+void OtaManager::setEligibilitySources(ReactorFSM* fsm,
+                                       Heater* heater,
+                                       DosingPump* pump) {
+    _fsm = fsm;
+    _heater = heater;
+    _pump = pump;
+}
+
+bool OtaManager::passEligibilityGateOrSkip(const char* updateId) {
+    OtaEligibility::Inputs inputs;
+    if (!_runtimeReady || _fsm == nullptr || _heater == nullptr || _pump == nullptr) {
+        inputs.runtimeReady = false;
+    } else {
+        inputs.runtimeReady = true;
+        inputs.state = _fsm->state();
+        inputs.heaterOn = _heater->isOn();
+        inputs.pumpActive = _pump->isActive();
+        inputs.commissioning =
+            (_fsm->sensorMode() == SensorMode::Commissioning);
+    }
+
+    const OtaEligibility::Result result = OtaEligibility::derive(inputs);
+    if (result.value == OtaEligibility::Value::Idle) {
+        return true;
+    }
+
+    const char* detail = "edge_state_unknown";
+    if (result.reasonCount > 0) {
+        detail = OtaEligibility::reasonWire(result.reasons[0]);
+    }
+    LOG_INFO("[OTA] Gate local skip — detail=%s\n", detail);
+    publishStatus(updateId, "skipped", detail);
+    return false;
+}
 
 // ─── Boot confirmation / rollback (023-B1b / B1c) ─────────────────────────────
 
@@ -394,6 +433,12 @@ static bool otaFinishDownload(HTTPClient& http,
     }
 
     LOG_INFO("[OTA] Descargando %d bytes...\n", contentLength);
+
+    // T044: revalidación local inmediatamente antes de Update.begin (T014 §4).
+    if (!self->passEligibilityGateOrSkip(updateId)) {
+        http.end();
+        return false;
+    }
 
     if (!Update.begin(contentLength, U_FLASH)) {
         LOG_INFO("[OTA] Error al iniciar Update: %s\n", Update.errorString());
