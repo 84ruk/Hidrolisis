@@ -237,9 +237,10 @@
 
 ## Phase 6 — Cierre documental
 
-- [ ] **T060** — Actualizar checklist requirements a PASS con evidencia de tests
-  - **Gate:** fases de impl acordadas completas
-  - **Detenerse si:** se marca DONE sin evidencia
+- [x] **T060** — Actualizar checklist requirements a PASS con evidencia de tests
+  - **Gate:** fases de impl acordadas completas (T001–T054; residual T012 documentado)
+  - **Hecho (2026-07-19):** `T060_RELEASE_READINESS.md` + `checklists/requirements.md` → **PASS** requisitos 023 con evidencia; criterios explícitos PR / migrate prod / rollback ops; W0 PASS; **NO-GO** W1/W2/producción; secretos (`SECRETS_AT_REST_KEY` prod-required, dispatch default false)
+  - **Detenerse si:** se marca DONE sin evidencia — *no aplica*; PASS ≠ planta lista (T061)
 
 - [ ] **T061** — Nota en AGENTS/spec: 023 no autoriza piloto/producción solo por OTA OK
   - **Gate:** T060
