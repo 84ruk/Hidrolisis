@@ -1,5 +1,11 @@
 #include "OtaManager.h"
 #include "OtaRemoteConfirmStore.h"
+#include "OtaManifestVerify.h"
+#include "OtaManifestCanonical.h"
+#include "OtaManifestTrigger.h"
+#include "OtaRootPublicKey.h"
+#include "OtaConfirmedStateStore.h"
+#include "OtaHttpsAllowlist.h"
 #include "../mqtt/MqttManager.h"
 #include "../mqtt/topics.h"
 #include <HTTPClient.h>
@@ -8,6 +14,7 @@
 #include <esp_ota_ops.h>
 #include <esp_app_format.h>
 #include <mbedtls/sha256.h>
+#include <ctime>
 
 // ─── Constantes ───────────────────────────────────────────────────────────────
 
@@ -197,61 +204,159 @@ void OtaManager::logOtaSlotStates() {
 
 // ─── handleTrigger ────────────────────────────────────────────────────────────
 
+static bool sha256LooksLowerHex(const char* hex) {
+    if (hex == nullptr) return false;
+    const size_t n = strlen(hex);
+    if (n != 64) return false;
+    for (size_t i = 0; i < n; ++i) {
+        const char c = hex[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+static bool artifactRefMatchesSha(const char* artifactRef, const char* sha256) {
+    if (artifactRef == nullptr || sha256 == nullptr) return false;
+    char expected[80];
+    const int n = snprintf(
+        expected, sizeof(expected), "fw:sha256:%s", sha256);
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(expected)) return false;
+    return strcmp(artifactRef, expected) == 0;
+}
+
+/** time_valid fail-closed: exige SNTP/`getLocalTime` (no reutilizar fail-open de config). */
+static bool otaTimeValidAndNowIso(char* nowIso, size_t nowIsoCap) {
+    if (nowIso == nullptr || nowIsoCap < 25) return false;
+    struct tm timeinfo {};
+    // timeout 0: no esperar; si NTP no sincronizó → false (fail-closed).
+    if (!getLocalTime(&timeinfo, 0)) {
+        return false;
+    }
+    const int n = snprintf(
+        nowIso, nowIsoCap, "%04d-%02d-%02dT%02d:%02d:%02d.000Z",
+        timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
+        timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+    return n > 0 && static_cast<size_t>(n) < nowIsoCap;
+}
+
 void OtaManager::handleTrigger(const JsonDocument& doc) {
-    const char* updateId   = doc["updateId"]   | "";
-    const char* version    = doc["version"]    | "";
-    const int   versionInt = doc["versionInt"] | 0;
-    const char* url        = doc["url"]        | "";
-    const char* sha256     = doc["sha256"]     | "";
+    const char* url = doc["url"] | "";
+    const char* signature = doc["signature"] | "";
 
-    // ── Validar campos requeridos ─────────────────────────────────────────────
-    if (strlen(updateId) == 0 || strlen(url) == 0 || strlen(sha256) == 0) {
-        LOG_INFO("[OTA] Trigger incompleto (falta updateId, url o sha256) — ignorando\n");
+    ota_manifest::ManifestFields fields{};
+    if (!ota_manifest::extractFieldsFromTrigger(doc, &fields)) {
+        LOG_INFO("[OTA] Trigger incompleto (manifest firmado requerido) — ignorando\n");
+        return;
+    }
+    if (url[0] == '\0' || signature[0] == '\0') {
+        LOG_INFO("[OTA] Trigger sin url o signature — ignorando\n");
+        return;
+    }
+    if (!sha256LooksLowerHex(fields.sha256)) {
+        LOG_INFO("[OTA] sha256 no es hex minúscula de 64 chars — rechazado\n");
+        publishStatus(fields.updateId, "error", "sha256_invalid");
+        return;
+    }
+    if (!artifactRefMatchesSha(fields.artifactRef, fields.sha256)) {
+        LOG_INFO("[OTA] artifactRef != fw:sha256:<sha256> — rechazado\n");
+        publishStatus(fields.updateId, "error", "artifact_ref_mismatch");
         return;
     }
 
-    LOG_INFO("[OTA] Trigger recibido — version: %s versionInt: %d updateId: %.8s...\n",
-             version, versionInt, updateId);
+    LOG_INFO("[OTA] Trigger firmado — version: %s versionInt: %d updateId: %.8s...\n",
+             fields.version, fields.versionInt, fields.updateId);
 
-    // ── Anti-downgrade ────────────────────────────────────────────────────────
-    // Rechazar si la versión entrante no supera la actual.
-    // Protege contra intentos de degradar el firmware para explotar vulnerabilidades
-    // ya parcheadas en versiones posteriores.
-    if (versionInt > 0 && versionInt <= FIRMWARE_VERSION_INT) {
-        LOG_INFO("[OTA] Rechazado: versionInt %d no supera la actual %u — anti-downgrade\n",
-                 versionInt, FIRMWARE_VERSION_INT);
-        publishStatus(updateId, "skipped", "Version no superior a la instalada");
+    if (OtaConfirmedStateStore::isNewOtaBlocked()) {
+        LOG_INFO("[OTA] Bloqueado: ConfirmedOtaState requiere reconciliación\n");
+        publishStatus(fields.updateId, "skipped", "ota_state_blocked");
         return;
     }
 
-    // ── HTTPS obligatorio en producción ───────────────────────────────────────
-    // En env:prod se rechaza cualquier URL que no empiece con "https://".
-    // En env:dev se permite HTTP para facilitar pruebas locales.
-#ifdef BUILD_ENV_PROD
-    if (strncmp(url, "https://", 8) != 0) {
-        LOG_INFO("[OTA] Rechazado: URL de OTA debe usar HTTPS en producción\n");
-        publishStatus(updateId, "error", "URL de OTA debe usar HTTPS en produccion");
+    // ── Binding deviceId ──────────────────────────────────────────────────────
+    const char* localId = (_mqtt != nullptr) ? _mqtt->deviceId() : nullptr;
+    if (localId == nullptr || localId[0] == '\0' ||
+        strcmp(localId, fields.deviceId) != 0) {
+        LOG_INFO("[OTA] deviceId mismatch — local=%s manifest=%s\n",
+                 localId ? localId : "(null)", fields.deviceId);
+        publishStatus(fields.updateId, "error", "device_id_mismatch");
         return;
     }
-#endif
 
-    // ── Iniciar descarga ──────────────────────────────────────────────────────
-    publishStatus(updateId, "downloading");
+    // ── Firma ECDSA antes de cualquier flash ──────────────────────────────────
+    char material[1024];
+    const size_t materialLen =
+        ota_manifest::buildCanonicalMaterial(fields, material, sizeof(material));
+    if (materialLen == 0) {
+        publishStatus(fields.updateId, "error", "canonical_build_failed");
+        return;
+    }
 
-    const bool ok = downloadAndApply(url, sha256, updateId);
+    const auto verifySt = ota_manifest::verifyEcdsaP256Sha256(
+        material, materialLen, signature, OTA_ROOT_PUBLIC_KEY_PEM);
+    if (verifySt != ota_manifest::VerifyStatus::kOk) {
+        LOG_INFO("[OTA] Firma inválida (status=%d) — no se flashea\n",
+                 static_cast<int>(verifySt));
+        publishStatus(fields.updateId, "error", "signature_invalid");
+        return;
+    }
+    publishStatus(fields.updateId, "verifying");
+
+    // ── time_valid fail-closed + ventana issuedAt/expiresAt ───────────────────
+    char nowIso[32];
+    if (!otaTimeValidAndNowIso(nowIso, sizeof(nowIso))) {
+        LOG_INFO("[OTA] time_valid=false (SNTP) — rechazado antes de flash\n");
+        publishStatus(fields.updateId, "skipped", "time_valid_false");
+        return;
+    }
+    if (fields.issuedAt[0] == '\0' || fields.expiresAt[0] == '\0') {
+        publishStatus(fields.updateId, "skipped", "manifest_time_missing");
+        return;
+    }
+    if (strcmp(nowIso, fields.issuedAt) < 0 ||
+        strcmp(nowIso, fields.expiresAt) >= 0) {
+        LOG_INFO("[OTA] Manifest fuera de ventana issued/expires — rechazado\n");
+        publishStatus(fields.updateId, "skipped", "manifest_expired");
+        return;
+    }
+
+    // ── Anti-rollback vía ConfirmedOtaState (no solo FIRMWARE_VERSION_INT) ────
+    (void)OtaConfirmedStateStore::bootstrapConfirmedFromRunning(FIRMWARE_VERSION_INT);
+    const uint32_t floor = OtaConfirmedStateStore::confirmedVersionIntOrZero();
+    if (floor == 0 ||
+        static_cast<uint32_t>(fields.versionInt) <= floor) {
+        LOG_INFO("[OTA] Rechazado: versionInt %d no supera confirmed=%lu\n",
+                 fields.versionInt, static_cast<unsigned long>(floor));
+        publishStatus(fields.updateId, "skipped", "Version no superior a la confirmada");
+        return;
+    }
+
+    if (!ota_https::isUrlAllowed(url, OTA_HTTPS_HOST_ALLOWLIST)) {
+        LOG_INFO("[OTA] URL host no permitido / no HTTPS — rechazado\n");
+        publishStatus(fields.updateId, "error", "url_host_not_allowed");
+        return;
+    }
+
+    publishStatus(fields.updateId, "downloading");
+
+    const bool ok = downloadAndApply(
+        url,
+        fields.sha256,
+        fields.updateId,
+        fields.sizeBytes,
+        static_cast<uint32_t>(fields.versionInt));
 
     if (!ok) {
-        // downloadAndApply ya publicó el estado de error y abortó Update
         LOG_INFO("[OTA] Proceso OTA fallido — firmware anterior intacto\n");
     }
-    // Si ok=true, downloadAndApply llamó ESP.restart() y no retorna aquí
 }
 
 // ─── downloadAndApply ─────────────────────────────────────────────────────────
 
 bool OtaManager::downloadAndApply(const char* url,
                                    const char* expectedSha256,
-                                   const char* updateId) {
+                                   const char* updateId,
+                                   int expectedSizeBytes,
+                                   uint32_t versionInt) {
     // ── Configurar TLS ────────────────────────────────────────────────────────
     WiFiClientSecure tlsClient;
 #ifdef BUILD_ENV_PROD
@@ -294,10 +399,17 @@ bool OtaManager::downloadAndApply(const char* url,
         publishStatus(updateId, "error", "Content-Length invalido");
         return false;
     }
+    if (expectedSizeBytes > 0 && contentLength != expectedSizeBytes) {
+        LOG_INFO("[OTA] sizeBytes mismatch: header=%d manifest=%d — no flash\n",
+                 contentLength, expectedSizeBytes);
+        http.end();
+        publishStatus(updateId, "error", "size_mismatch");
+        return false;
+    }
 
     LOG_INFO("[OTA] Descargando %d bytes...\n", contentLength);
 
-    // ── Inicializar Update ────────────────────────────────────────────────────
+    // ── Inicializar Update (solo tras firma + size OK) ─────────────────────────
     if (!Update.begin(contentLength, U_FLASH)) {
         LOG_INFO("[OTA] Error al iniciar Update: %s\n", Update.errorString());
         http.end();
@@ -386,8 +498,8 @@ bool OtaManager::downloadAndApply(const char* url,
     }
     computedHex[64] = '\0';
 
-    // Comparación case-insensitive (el backend puede entregar en mayúsculas o minúsculas)
-    if (strcasecmp(computedHex, expectedSha256) != 0) {
+    // Comparación estricta minúscula (ADR-B1)
+    if (strcmp(computedHex, expectedSha256) != 0) {
         LOG_INFO("[OTA] SHA256 no coincide!\n  esperado:  %s\n  calculado: %s\n",
                  expectedSha256, computedHex);
         Update.abort();
@@ -407,15 +519,23 @@ bool OtaManager::downloadAndApply(const char* url,
     }
 
     LOG_INFO("[OTA] Firmware aplicado — reiniciando en 2 s...\n");
-    // Persistir updateId antes del reboot: confirm remota tras health local (T024).
+    // Candidato ConfirmedOtaState (pending) antes del reboot.
+    OtaImageIdentity candidate{};
+    candidate.versionInt = versionInt;
+    strncpy(candidate.updateId, updateId, sizeof(candidate.updateId) - 1);
+    candidate.updateId[sizeof(candidate.updateId) - 1] = '\0';
+    strncpy(candidate.imageSha256, expectedSha256, sizeof(candidate.imageSha256) - 1);
+    candidate.imageSha256[sizeof(candidate.imageSha256) - 1] = '\0';
+    if (!OtaConfirmedStateStore::savePending(candidate)) {
+        LOG_INFO("[OTA] Advertencia: no se pudo persistir pending ConfirmedOtaState\n");
+    }
+    // Confirm remota (T024): updateId en NVS aparte.
     (void)OtaRemoteConfirmStore::saveBootConfirmed(updateId);
     publishStatus(updateId, "rebooting");
 
-    // Pequeña pausa para que el ACK MQTT llegue al broker antes del reboot
     delay(2000);
     ESP.restart();
 
-    // No llega aquí — ESP.restart() no retorna
     return true;
 }
 

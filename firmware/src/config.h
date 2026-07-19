@@ -56,6 +56,17 @@
   #endif
 #endif
 
+// ─── OTA HTTPS host allowlist (ADR-B1 §3.4 / T030) ────────────────────────────
+// CSV de hosts permitidos para URL de descarga. Fail-closed si vacío.
+// Prod: definir en build, p. ej. -DOTA_HTTPS_HOST_ALLOWLIST=\"api.example.com\"
+#ifndef OTA_HTTPS_HOST_ALLOWLIST
+  #ifdef BUILD_ENV_PROD
+    #define OTA_HTTPS_HOST_ALLOWLIST ""
+  #else
+    #define OTA_HTTPS_HOST_ALLOWLIST "localhost,127.0.0.1"
+  #endif
+#endif
+
 // ─── MQTT broker (fallback de referencia) ─────────────────────────────────────
 // Las credenciales y el host real vienen de NVS (obtenidos en provisioning).
 // DEV:  puerto 1883 (sin TLS)

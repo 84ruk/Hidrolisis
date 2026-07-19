@@ -6,12 +6,13 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
 import { DeviceStatus, OtaDeployStatus } from '@prisma/client';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, createPublicKey, randomBytes } from 'crypto';
 import { createReadStream, existsSync } from 'fs';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import { join } from 'path';
@@ -31,6 +32,14 @@ import {
   OTA_REMOTE_CONFIRM_TIMEOUT_MS,
   OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL,
 } from './ota-remote-confirm.policy';
+import {
+  artifactRefFromSha256,
+  assertArtifactRefMatchesSha256,
+  isDownloadHostAllowed,
+  toManifestTimestamp,
+  type OtaManifestFields,
+} from './ota-manifest.canonical';
+import { signOtaManifest, verifyOtaManifest } from './ota-manifest.crypto';
 
 @Injectable()
 export class OtaService implements OnModuleInit, OnModuleDestroy {
@@ -40,6 +49,11 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
   private readonly tokenExpiryMinutes: number;
   private readonly remoteConfirmTimeoutMs: number;
   private readonly confirmWatchdogIntervalMs: number;
+  private readonly manifestWindowMinutes: number;
+  private readonly manifestKeyId: string;
+  private readonly manifestChannel: string;
+  private readonly manifestPrivateKeyPem: string | undefined;
+  private readonly downloadHostAllowlist: string;
   private confirmWatchdogTimer?: NodeJS.Timeout;
 
   constructor(
@@ -63,6 +77,24 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
     const watchdogMs = this.config.get<number>('ota.confirmWatchdogIntervalMs');
     this.confirmWatchdogIntervalMs =
       watchdogMs && watchdogMs >= 10_000 ? watchdogMs : 60_000;
+
+    this.manifestWindowMinutes =
+      this.config.get<number>('ota.manifestWindowMinutes') ?? 15;
+    this.manifestKeyId =
+      this.config.get<string>('ota.manifestKeyId') ?? 'root-test-1';
+    this.manifestChannel =
+      this.config.get<string>('ota.manifestChannel') ?? 'stable';
+    this.manifestPrivateKeyPem = this.normalizePem(
+      this.config.get<string>('ota.manifestPrivateKeyPem'),
+    );
+    this.downloadHostAllowlist =
+      this.config.get<string>('ota.downloadHostAllowlist') ?? 'localhost,127.0.0.1';
+  }
+
+  /** Permite PEM en env con `\n` escapados. */
+  private normalizePem(pem?: string): string | undefined {
+    if (!pem?.trim()) return undefined;
+    return pem.replace(/\\n/g, '\n').trim();
   }
 
   onModuleInit(): void {
@@ -240,9 +272,22 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
    * El token se devuelve al caller solo en esta respuesta — no se puede recuperar después.
    */
   async deploy(firmwareId: string, deviceId: string, actorId?: string) {
+    if (!this.manifestPrivateKeyPem?.trim()) {
+      throw new ServiceUnavailableException(
+        'OTA firmado no configurado: falta OTA_MANIFEST_PRIVATE_KEY_PEM',
+      );
+    }
+
     const firmware = await this.prisma.firmwareRelease.findUnique({
       where: { id: firmwareId },
-      select: { id: true, version: true, versionInt: true, sha256: true },
+      select: {
+        id: true,
+        version: true,
+        versionInt: true,
+        sha256: true,
+        fileSize: true,
+        targetBoard: true,
+      },
     });
     if (!firmware) throw new NotFoundException(`Firmware ${firmwareId} no encontrado`);
 
@@ -258,7 +303,13 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
     // Generar token de descarga
     const plainToken = randomBytes(32).toString('hex');
     const tokenHash  = createHash('sha256').update(plainToken).digest('hex');
-    const tokenExpiresAt = new Date(Date.now() + this.tokenExpiryMinutes * 60_000);
+
+    const issuedAt = new Date();
+    const windowMs = this.manifestWindowMinutes * 60_000;
+    const expiresAt = new Date(issuedAt.getTime() + windowMs);
+    // Token ≤ ventana de manifest (ADR-B1).
+    const tokenTtlMs = Math.min(this.tokenExpiryMinutes * 60_000, windowMs);
+    const tokenExpiresAt = new Date(issuedAt.getTime() + tokenTtlMs);
 
     const deployment = await this.prisma.otaDeployment.create({
       data: {
@@ -271,21 +322,84 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
       select: { id: true, updateId: true, deployedAt: true, tokenExpiresAt: true },
     });
 
-    // Construir URL de descarga
-    const downloadUrl = `${this.baseUrl}/ota/download/${plainToken}`;
+    const sha256 = firmware.sha256.toLowerCase();
+    const artifactRef = artifactRefFromSha256(sha256);
+    if (!assertArtifactRefMatchesSha256(artifactRef, sha256)) {
+      throw new BadRequestException('artifactRef inconsistente con sha256');
+    }
 
-    // Publicar trigger MQTT (QoS 1, not retained)
-    const triggerPayload = JSON.stringify({
-      updateId:   deployment.updateId,
-      version:    firmware.version,
+    const fields: OtaManifestFields = {
+      schemaVersion: 1,
+      keyId: this.manifestKeyId,
+      target: firmware.targetBoard,
+      channel: this.manifestChannel,
+      version: firmware.version,
       versionInt: firmware.versionInt,
-      url:        downloadUrl,
-      sha256:     firmware.sha256,
+      updateId: deployment.updateId,
+      deviceId,
+      artifactRef,
+      sizeBytes: firmware.fileSize,
+      sha256,
+      issuedAt: toManifestTimestamp(issuedAt),
+      expiresAt: toManifestTimestamp(expiresAt),
+    };
+
+    let signature: string;
+    try {
+      const signed = signOtaManifest(fields, this.manifestPrivateKeyPem);
+      signature = signed.signature;
+      // Clave válida: roundtrip verify con pubkey derivada (fail-closed).
+      const pubPem = createPublicKey(this.manifestPrivateKeyPem)
+        .export({ type: 'spki', format: 'pem' })
+        .toString();
+      if (!verifyOtaManifest(fields, signature, pubPem)) {
+        throw new Error('signature self-verify failed');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'sign failed';
+      this.logger.error(`OTA manifest sign failed: ${message}`);
+      await this.prisma.otaDeployment.update({
+        where: { id: deployment.id },
+        data: {
+          status: OtaDeployStatus.FAILED,
+          detail: 'manifest_sign_failed',
+          completedAt: new Date(),
+        },
+      });
+      throw new ServiceUnavailableException('No se pudo firmar el manifest OTA');
+    }
+
+    // URL/token NO forman parte del material firmado (ADR-B1 §3.3).
+    const downloadUrl = `${this.baseUrl}/ota/download/${plainToken}`;
+    const requireHttps = process.env.NODE_ENV === 'production';
+    if (
+      !isDownloadHostAllowed(downloadUrl, this.downloadHostAllowlist, {
+        requireHttps,
+      })
+    ) {
+      await this.prisma.otaDeployment.update({
+        where: { id: deployment.id },
+        data: {
+          status: OtaDeployStatus.FAILED,
+          detail: 'download_host_not_allowed',
+          completedAt: new Date(),
+        },
+      });
+      throw new BadRequestException(
+        'OTA_BASE_URL host no está en OTA_DOWNLOAD_HOST_ALLOWLIST',
+      );
+    }
+
+    const triggerPayload = JSON.stringify({
+      ...fields,
+      signature,
+      url: downloadUrl,
     });
     this.mqtt.publish(`reactor/${deviceId}/ota/trigger`, triggerPayload, { qos: 1 });
 
+    // No loguear token ni URL completa con token.
     this.logger.log(
-      `OTA deploy iniciado — firmware v${firmware.version} → device "${deviceId}" (updateId: ${deployment.updateId})`,
+      `OTA deploy firmado — firmware v${firmware.version} → device="${deviceId}" updateId="${deployment.updateId}" keyId="${fields.keyId}"`,
     );
 
     return {
@@ -295,8 +409,7 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
       deviceId,
       tokenExpiresAt: deployment.tokenExpiresAt,
       deployedAt: deployment.deployedAt,
-      // downloadToken: se incluye aquí para que el operador pueda monitorear la URL si necesita
-      // NO lo registramos en auditoría — el token es sensible.
+      expiresAt: fields.expiresAt,
     };
   }
 

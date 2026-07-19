@@ -100,25 +100,30 @@
 
 ## Phase 3 — Manifest firmado + integridad (impl)
 
-- [ ] **T030** — Autorizar slice “manifest firmado”
+- [x] **T030** — Autorizar slice “manifest firmado”
   - **Gate:** T010–T013; OK humano
+  - **Hecho:** OK formal 2026-07-19 **con ConfirmedOtaState obligatorio** (no aceptar solo `FIRMWARE_VERSION_INT`). Sin Secure Boot/eFuse/021/idle.
   - **Detenerse si:** Secure Boot/eFuse se cuelan en el mismo PR
 
 - [ ] **T031** — [P] Tests: firma válida/inválida; alteración de campo; hash mismatch; anti-rollback versionInt
   - **Gate:** T030
+  - **Parcial:** golden Node/mbedTLS + lab alignment + allowlist/artifactRef tests. Anti-rollback **debe** ejercer `ConfirmedOtaState` (no solo macro).
   - **Detenerse si:** tests asumen librería no decidida en T010
 
 - [ ] **T032** — Backend: emitir manifest firmado en trigger (TLS URL)
   - **Gate:** T031
+  - **Parcial:** sign + self-verify + host allowlist + artifactRef; falta cerrar checklist vs OK formal.
   - **Detenerse si:** token/secreto aparece en audit o logs
 
-- [ ] **T033** — Firmware: verificar firma + SHA-256 antes de `Update.begin`
+- [ ] **T033** — Firmware: verificar firma + SHA-256 + ConfirmedOtaState antes de `Update.begin`
   - **Gate:** T031, T013
-  - **Detenerse si:** se flashea tras fallo de firma “para probar”
+  - **Parcial:** verify-before-Update, artifactRef, time_valid fail-closed (getLocalTime), HTTPS allowlist, `OtaConfirmedStateStore` pending/confirmed/brownout. Auditar en DUT lab.
+  - **Detenerse si:** se flashea tras fallo de firma; o anti-rollback solo usa `FIRMWARE_VERSION_INT`
 
-- [ ] **T034** — E2E/contrato: deviceId mismatch → reject; replay/expiry según T012; versionInt no superior → reject (también canal recovery en 023-A)
+- [ ] **T034** — E2E/contrato: deviceId mismatch; expiry; versionInt ≤ confirmed; lab key alignment
   - **Gate:** T032–T033
-  - **Detenerse si:** downgrade aceptado antes de T015 / política 023-B
+  - **Parcial:** e2e deploy firmado existe; extender a ConfirmedOtaState floor + alignment doc `vectors/LAB_KEY_ALIGNMENT.md`.
+  - **Detenerse si:** downgrade aceptado antes de T015
 ---
 
 ## Phase 4 — Gates operativos (impl)

@@ -72,7 +72,7 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 
 ## Aceptación / tests (impl futura)
 
-- [ ] CHK060 Tests manifest/firma/hash/anti-rollback
+- [x] CHK060 Tests manifest/firma/hash/anti-rollback — parcial: golden + lab alignment + ConfirmedOtaState native; Phase 3 **no cerrada** hasta T031–T034 OK formal
 - [ ] CHK061 Tests gates backend y firmware
 - [x] CHK062 Tests confirmación / timeout / rollback — `ota-confirm.e2e-spec.ts` (T026) + unit máquina/watchdog; lab B1c PASS_ROLLBACK
 - [ ] CHK063 Tests ACL, tenant, idempotencia
@@ -85,7 +85,7 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [x] CHK072 Serialización canónica congelada (líneas + artifactRef)
 - [ ] CHK073 Timeouts: propuestas 15/15; frescura pendiente de cadencia medida; HTTP = inactivity
 - [ ] CHK074 Fuente autoritativa idle edge congelada
-- [ ] CHK075 Verify mbedTLS del vector golden en lab
+- [x] CHK075 Verify mbedTLS del vector golden en lab — `pio test -e native -f test_ota_manifest_verify` PASS
 - [x] CHK076 Prueba controlada rollback en ESP32-S3 no productivo
 - [x] CHK076a Protocolo B1c + env lab_ota_health_fail + telemetría slot/estado
 - [x] CHK076b Clasificación PASS_ROLLBACK / INCONCLUSIVE_TOOLCHAIN / FAIL_ROLLBACK / ABORT_RECOVERED

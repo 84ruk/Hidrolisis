@@ -21,6 +21,7 @@
 #include "ota/OtaLocalHealthcheck.h"
 #include "ota/OtaBootConfirmOrder.h"
 #include "ota/OtaRemoteConfirmStore.h"
+#include "ota/OtaConfirmedStateStore.h"
 
 // ─── Instancias globales ───────────────────────────────────────────────────────
 static TemperatureSensor tempSensor;
@@ -328,8 +329,10 @@ void setup() {
             bootOrder.confirmLocalBoot()) {
             OtaManager::markBootValid();
             LOG_INFO("[OTA] Boot local confirmado (sin depender de red)\n");
-            OtaManager::logRunningImageIdentity();  // debe reportar VALID tras confirm
-            // Confirm remota (T024): updateId ya en NVS desde apply; flush tras MQTT up.
+            OtaManager::logRunningImageIdentity();
+            const auto rec = OtaConfirmedStateStore::reconcileOnBoot(
+                FIRMWARE_VERSION_INT, /*wasPendingVerify=*/true, /*localHealthOk=*/true);
+            LOG_INFO("[OTA] ConfirmedOtaState reconcile=%d\n", static_cast<int>(rec));
         } else {
 #ifdef OTA_LAB_FORCE_HEALTH_FAIL
             LOG_INFO("[OTA] LAB: health forzado a FAIL (OTA_LAB_FORCE_HEALTH_FAIL)\n");
@@ -338,12 +341,20 @@ void setup() {
                      safeIoIdle ? 1 : 0,
                      static_cast<int>(nvsResult.status),
                      stabilityOk ? 1 : 0);
-            // Releer updateId guardado en apply; marcar rolled_back antes de reboot.
+            (void)OtaConfirmedStateStore::reconcileOnBoot(
+                FIRMWARE_VERSION_INT, true, false);
             const OtaRemotePending pend = OtaRemoteConfirmStore::load();
             if (pend.updateId[0] != '\0') {
                 (void)OtaRemoteConfirmStore::saveRolledBack(pend.updateId);
             }
             OtaManager::markInvalidAndRollbackAndReboot();  // no retorna
+        }
+    } else {
+        // Brownout / post-rollback: reconciliar pending vs imagen actual.
+        const auto rec = OtaConfirmedStateStore::reconcileOnBoot(
+            FIRMWARE_VERSION_INT, /*wasPendingVerify=*/false, /*localHealthOk=*/false);
+        if (rec == OtaConfirmReconcileResult::kBlockedNeedsReconcile) {
+            LOG_INFO("[OTA] ConfirmedOtaState bloqueado tras reconciliación\n");
         }
     }
 

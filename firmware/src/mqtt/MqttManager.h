@@ -114,6 +114,9 @@ public:
      */
     void publishOtaStatus(const char* updateId, const char* status, const char* detail = nullptr);
 
+    /** deviceId operativo (= MQTT username). Puede ser nullptr si aún no hay credenciales. */
+    const char* deviceId() const { return _mqttUser; }
+
 private:
     WiFiClient       _plainClient;
     WiFiClientSecure _tlsClient;

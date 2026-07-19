@@ -9,18 +9,10 @@ class MqttManager;
 /**
  * Gestiona actualizaciones OTA seguras (Over-The-Air) para el ESP32.
  *
- * Flujo:
- *   1. El backend publica en reactor/{deviceId}/ota/trigger:
- *        { updateId, version, versionInt, url, sha256 }
- *   2. OtaManager verifica precondiciones:
- *        - Anti-downgrade: versionInt > FIRMWARE_VERSION_INT
- *        - HTTPS obligatorio en env:prod
- *        - Campos requeridos presentes
- *   3. Descarga el binario via HTTPS, verificando SHA256 en streaming.
- *   4. Si hash correcto → escribe en partición OTA inactiva → publica "applying"
- *      → reinicia. El bootloader activa la nueva partición.
- *   5. Si hash incorrecto o error → aborta Update → publica "error".
- *      El firmware anterior queda intacto.
+ * Flujo (023 firmado):
+ *   1. Backend publica manifest firmado + url (url no firmada).
+ *   2. Verifica firma ECDSA, deviceId, time_valid, anti-downgrade — antes de flash.
+ *   3. Descarga HTTPS, sizeBytes + SHA256; solo entonces Update.begin.
  *
  * Seguridad:
  *   - SHA256 verificado en streaming antes de marcar la partición como activa.
@@ -124,5 +116,7 @@ private:
      */
     bool downloadAndApply(const char* url,
                           const char* expectedSha256,
-                          const char* updateId);
+                          const char* updateId,
+                          int expectedSizeBytes,
+                          uint32_t versionInt);
 };

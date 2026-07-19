@@ -72,8 +72,8 @@ IoUfKoLc2/XK7Olk8VY9zQu844NlLKo8oUjvXp3giAppO56BoaA54go0Fg==
 
 ## Cross-check checklist
 
-- [ ] Node: `verify('sha256', materialUtf8, publicKey, derSig)` → true (no re-sign equality check).
-- [ ] mbedTLS (host/native lab): parse SPKI, SHA-256 del material, verify DER → success.
-- [ ] Same negatives fail on both stacks.
+- [x] Node: `verify('sha256', materialUtf8, publicKey, derSig)` → true (no re-sign equality check). — `ota-manifest.spec.ts`
+- [x] mbedTLS (host/native lab): parse SPKI, SHA-256 del material, verify DER → success. — `test_ota_manifest_verify`
+- [x] Same negatives fail on both stacks.
 
 Until the mbedTLS box is checked, B1 **implementation** of device verify MUST NOT merge.

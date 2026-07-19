@@ -131,6 +131,14 @@ export const envSchema = Joi.object({
   OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES: Joi.number().integer().min(1).default(15),
   // Intervalo del watchdog que marca timed_out (mín. 10 s; default 60 s).
   OTA_CONFIRM_WATCHDOG_INTERVAL_MS: Joi.number().integer().min(10_000).default(60_000),
+  // Manifest firmado (023 T032): ventana issuedAt→expiresAt (ADR-B1 §7: 15 min).
+  OTA_MANIFEST_WINDOW_MINUTES: Joi.number().integer().min(1).default(15),
+  OTA_MANIFEST_KEY_ID: Joi.string().default('root-test-1'),
+  OTA_MANIFEST_CHANNEL: Joi.string().default('stable'),
+  // PKCS8 PEM ECDSA P-256. Obligatorio para deploy firmado (fail-closed).
+  OTA_MANIFEST_PRIVATE_KEY_PEM: Joi.string().optional(),
+  // Hosts permitidos en URL de descarga OTA (CSV). Fail-closed si vacío en deploy.
+  OTA_DOWNLOAD_HOST_ALLOWLIST: Joi.string().default('localhost,127.0.0.1'),
 
   // ── CORS ──────────────────────────────────────────────────────────────────
   // URL base del frontend. En producción es obligatoria y restringe CORS.
