@@ -2,8 +2,8 @@
 
 **Feature Branch**: `023-robust-ota`
 **Created**: 2026-07-18
-**Status**: `SPEC_DRAFT — 023-A` (T003 aprobado con precisiones de seguridad; **no** autoriza implementación productiva)
-**Input**: Inventario F6-A + diseño OTA robusta (precheck 2026-07-18); slice documental 023-A
+**Status**: `IMPL_COMPLETE_LAB — NO-GO producción/W1+` (T060/T061 · 2026-07-19). Checklist requisitos **PASS**; **no** autoriza piloto/producción ni W1/W2. Ver `T061_LIMITS.md`.
+**Input**: Inventario F6-A + diseño OTA robusta; slices 023-A…F ejecutados bajo Gates humanos
 
 **Slices previstos (orientativos):**
 
@@ -277,4 +277,22 @@ Estados de deployment (backend; edge reporta eventos que alimentan transiciones)
 - `firmware/src/ota/OtaManager.*` (F6-A)
 - `backend/src/ota/*`
 - `firmware/SECURITY_HARDWARE_PLAN.md` (Secure Boot/Flash Enc — **otra** feature)
-- `AGENTS.md` — OTA robusta fuera de alcance por defecto hasta spec aprobada
+- `AGENTS.md` — **023 ≠ planta lista** (T061); límites permanentes
+- `T060_RELEASE_READINESS.md` — PASS checklist + NO-GO prod/W1+
+- `T061_LIMITS.md` — condiciones para retirar el NO-GO
+
+---
+
+## 16. Límites operativos (T061) — 023 no equivale a planta lista
+
+**Norma:** checklist PASS + lab W0 PASS **no** autorizan piloto industrial, producción, W1/W2 ni la afirmación “planta lista”.
+
+Residual explícito hasta nueva autorización humana:
+
+- **T012** — TTL token afinable vs ventana manifest.
+- **W1 / W2** — canary multi-device con OK humano; fuera de alcance actual.
+- **Validación eléctrica / HIL** — no sustituida por tests OTA unitarios/e2e de lab.
+- **Operaciones productivas** — SOP/LOTO/on-call fuera de este feature.
+- **Secure Boot / eFuse** — feature/factory separada.
+
+Condiciones mínimas para retirar el NO-GO: ver `T061_LIMITS.md` §4 (no solo CI verde).

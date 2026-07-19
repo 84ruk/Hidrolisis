@@ -242,9 +242,10 @@
   - **Hecho (2026-07-19):** `T060_RELEASE_READINESS.md` + `checklists/requirements.md` → **PASS** requisitos 023 con evidencia; criterios explícitos PR / migrate prod / rollback ops; W0 PASS; **NO-GO** W1/W2/producción; secretos (`SECRETS_AT_REST_KEY` prod-required, dispatch default false)
   - **Detenerse si:** se marca DONE sin evidencia — *no aplica*; PASS ≠ planta lista (T061)
 
-- [ ] **T061** — Nota en AGENTS/spec: 023 no autoriza piloto/producción solo por OTA OK
-  - **Gate:** T060
-  - **Detenerse si:** se afirma “planta lista” por OTA robusta
+- [x] **T061** — Nota en AGENTS/spec: 023 no autoriza piloto/producción solo por OTA OK
+  - **Gate:** T060 `[x]` (`41b0e03`)
+  - **Hecho (2026-07-19):** `AGENTS.md` + `T061_LIMITS.md` + `spec.md` §16 + puntero en `plan.md`; residual T012 / W1+ / HIL eléctrico / ops productivas; condiciones §4 para retirar NO-GO; **sin** código ni despliegue
+  - **Detenerse si:** se afirma “planta lista” por OTA robusta — *norma: prohibido*
 
 ---
 

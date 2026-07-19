@@ -107,7 +107,7 @@ Leyenda: `[x]` = satisfecho con evidencia | `[ ]` = pendiente | `[N/A]` = fuera 
 - [x] CHK090 Artefacto `T060_RELEASE_READINESS.md` con commits, migraciones, contratos, W0, secretos, criterios PR/migrate/rollback
 - [x] CHK091 W0 lab PASS documentado; W1/W2 **no** autorizados
 - [x] CHK092 Production: `SECRETS_AT_REST_KEY` obligatoria; `OTA_ROLLOUT_DISPATCH_ENABLED` default false
-- [x] CHK093 Checklist PASS **no** implica piloto/producción (T061 pendiente de nota AGENTS/spec)
+- [x] CHK093 Checklist PASS **no** implica piloto/producción — `AGENTS.md` + `T061_LIMITS.md` + `spec.md` §16
 
 ---
 
@@ -117,5 +117,5 @@ Leyenda: `[x]` = satisfecho con evidencia | `[ ]` = pendiente | `[N/A]` = fuera 
 |---------|-------|
 | Ítems `[x]` | todos los CHK listados arriba |
 | Ítems `[ ]` abiertos en este archivo | **0** |
-| Residual fuera de checklist | **T012** (TTL token afinable); **T061**; **W1/W2** |
+| Residual fuera de checklist | **T012** (TTL token); **W1/W2**; HIL eléctrico; ops productivas (ver T061) |
 | Status | **PASS** (requisitos 023) · **NO-GO** producción / W1+ |

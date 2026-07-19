@@ -6,7 +6,7 @@
 **Checklist**: [checklists/requirements.md](./checklists/requirements.md)
 **Tasks**: [tasks.md](./tasks.md)
 
-**Estado del plan**: borrador técnico revisable. **023-A no autoriza** código productivo, migraciones fuera de test, push, ni cambios a 021/026/Modbus/B-06/hardware Secure Boot.
+**Estado del plan**: impl de fases acordadas cerrada en lab (ver `tasks.md` T060). **NO-GO** producción / W1+ — `T061_LIMITS.md` / `AGENTS.md`. Este plan **no** autoriza flota, Secure Boot burn, ni cambios a 021/026/Modbus/B-06.
 
 ---
 
