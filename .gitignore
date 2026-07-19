@@ -27,5 +27,7 @@ Thumbs.db
 
 # Documentación
 *.md
+!AGENTS.md
+!specs/**/*.md
 
 CLAUDE.md

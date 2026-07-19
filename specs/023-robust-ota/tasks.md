@@ -1,0 +1,194 @@
+# Tasks: 023-robust-ota
+
+**Input**: [spec.md](./spec.md), [plan.md](./plan.md)
+**Prerequisites**: Revisión humana de la spec antes de cualquier tarea de implementación (T020+).
+**Estado**: 023-A — T003 aprobado tras precisiones de seguridad; solo documentación. Casillas de implementación permanecen abiertas.
+
+**Formato**: cada tarea incluye **Gate** y **Detenerse si**.
+
+---
+
+## Phase 0 — Spec Kit (023-A)
+
+- [x] **T001** — Crear `specs/023-robust-ota/spec.md`
+  - **Gate:** HEAD limpio; rama `023-robust-ota`; path 023 inexistente previo
+  - **Detenerse si:** se editan archivos 026/021 o código productivo en este slice
+
+- [x] **T002** — Crear `plan.md`, `tasks.md`, `checklists/requirements.md`
+  - **Gate:** T001
+  - **Detenerse si:** se congelan algoritmos/timeouts inventados como definitivos
+
+- [x] **T003** — Revisión humana de 023-A (spec/plan/tasks/checklist)
+  - **Gate:** T001–T002; precisiones: raíz inmutable, campos firmados congelados, no recovery-downgrade en A, frescura=`receivedAt` server, healthcheck local ≠ MQTT
+  - **Detenerse si:** hay ambigüedad no marcada TBD; no autorizar 023-B ni código
+
+---
+
+## Phase 1 — Decisiones técnicas (023-B)
+
+- [ ] **T010** — Elegir algoritmo y librería de firma (doc de decisión)
+  - **Gate:** T003 OK
+  - **Artefacto:** ADR/nota en `specs/023-robust-ota/` (nombre TBD)
+  - **Detenerse si:** se elige sin threat-model review o sin path de rotación de claves; o se ancla “raíz” solo en NVS no verificada
+
+- [ ] **T011** — Definir serialización canónica del manifest
+  - **Gate:** T010
+  - **Detenerse si:** el material firmado omite alguno de: schemaVersion, keyId, target, channel, version, versionInt, updateId, deviceId, sizeBytes, sha256, issuedAt, expiresAt
+
+- [ ] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
+  - **Gate:** T003 OK
+  - **Detenerse si:** se copian números “de ejemplo” sin justificación; o se usa hora del ESP32 para frescura backend; o `timed_out` se interpreta como rollback garantizado
+
+- [ ] **T013** — Definir anclaje inmutable de raíz y rotación (cadena de confianza; NVS solo secundario verificado)
+  - **Gate:** T010
+  - **Detenerse si:** rotación requiere reflash masivo sin plan recovery; o NVS se trata como raíz equivalente
+
+- [ ] **T014** — Definir fuente autoritativa del snapshot edge “idle” (estado local idle/active/unknown)
+  - **Gate:** T003 OK; coordinación explícita con dueños de telemetría/026 **sin** implementar Modbus aquí
+  - **Detenerse si:** se propone `Device.agitatorIntentActive` sin diseño; o se usa `sensorMode` como gate de movimiento; o el edge “autoriza frescura” con su RTC
+
+- [ ] **T015** — [P] Documentar recovery downgrade policy (o confirmar prohibición permanente)
+  - **Gate:** T003 OK; cadena de confianza T013
+  - **Detenerse si:** se permite downgrade en impl antes de cerrar esta decisión
+
+**Checkpoint 023-B**: decisiones documentadas; aún sin obligación de código.
+
+---
+
+## Phase 2 — Confirmación, rollback y estados (impl)
+
+- [ ] **T020** — Autorizar slice de implementación “confirmación/rollback”
+  - **Gate:** T003 + (recomendado T012); OK humano de slice
+  - **Detenerse si:** el PR mezcla firma+gates+canary+Modbus
+
+- [ ] **T021** — [P] Tests rojo: máquina de estados `pending_confirmation` / `confirmed` / `timed_out` / `rolled_back`
+  - **Gate:** T020
+  - **Paths:** `backend/test/unit/…ota…` (exacto en el slice)
+  - **Detenerse si:** test afirma SUCCESS sin evento de confirmación
+
+- [ ] **T022** — Backend: persistir/mapear estados normativos §8 (migración solo con OK; test DB primero)
+  - **Gate:** T021
+  - **Detenerse si:** se aplica migración a producción sin orden humana
+
+- [ ] **T023** — Firmware: habilitar rollback bootloader **real** (sdkconfig); healthcheck **local** antes de `markBootValid` (MUST NOT depender de MQTT/Wi‑Fi)
+  - **Gate:** T020
+  - **Detenerse si:** solo se añade `-D` macro sin CONFIG real; markBootValid al inicio de setup; o pérdida de red provoca rollback de imagen sana
+
+- [ ] **T024** — Firmware: publicar confirmación remota **después** del healthcheck local; reportar rolled_back/failed locales
+  - **Gate:** T023
+  - **Detenerse si:** se reutiliza STOP/021 topics o comandos de proceso; o se acopla markBootValid a “MQTT up”
+
+- [ ] **T025** — Backend watchdog → `timed_out` = remoto no confirmado (valor de T012); no inferir rollback automático
+  - **Gate:** T022, T012
+  - **Detenerse si:** timeout hardcodeado distinto al documentado; o `timed_out` se documenta como “device rolled back”
+
+- [ ] **T026** — E2E: confirmación OK; timeout; regresión sin MQTT de movimiento
+  - **Gate:** T022–T025
+  - **Detenerse si:** falla aislamiento o se toca 021
+
+---
+
+## Phase 3 — Manifest firmado + integridad (impl)
+
+- [ ] **T030** — Autorizar slice “manifest firmado”
+  - **Gate:** T010–T013; OK humano
+  - **Detenerse si:** Secure Boot/eFuse se cuelan en el mismo PR
+
+- [ ] **T031** — [P] Tests: firma válida/inválida; alteración de campo; hash mismatch; anti-rollback versionInt
+  - **Gate:** T030
+  - **Detenerse si:** tests asumen librería no decidida en T010
+
+- [ ] **T032** — Backend: emitir manifest firmado en trigger (TLS URL)
+  - **Gate:** T031
+  - **Detenerse si:** token/secreto aparece en audit o logs
+
+- [ ] **T033** — Firmware: verificar firma + SHA-256 antes de `Update.begin`
+  - **Gate:** T031, T013
+  - **Detenerse si:** se flashea tras fallo de firma “para probar”
+
+- [ ] **T034** — E2E/contrato: deviceId mismatch → reject; replay/expiry según T012; versionInt no superior → reject (también canal recovery en 023-A)
+  - **Gate:** T032–T033
+  - **Detenerse si:** downgrade aceptado antes de T015 / política 023-B
+---
+
+## Phase 4 — Gates operativos (impl)
+
+- [ ] **T040** — Autorizar slice “gates idle/fresco”
+  - **Gate:** T014; OK humano
+  - **Detenerse si:** se implementa `agitatorIntentActive` sin decisión T014; o se edita lógica Modbus 026
+
+- [ ] **T041** — [P] Tests backend: idle fresco → trigger; activo/viejo/desconocido → `gate_skipped`
+  - **Gate:** T040
+  - **Detenerse si:** gate usa solo `sensorMode` como idle
+
+- [ ] **T042** — Backend: enforce gate antes de publish trigger + tenant isolation
+  - **Gate:** T041
+  - **Detenerse si:** ADMIN cross-tenant puede deploy
+
+- [ ] **T043** — [P] Tests firmware: revalidación local → `GATE_SKIPPED` sin flash
+  - **Gate:** T040
+  - **Detenerse si:** skip no es fail-closed
+
+- [ ] **T044** — Firmware: revalidar gates; `sensorMode` bloqueo adicional opcional
+  - **Gate:** T043
+  - **Detenerse si:** sensorMode se documenta como gate de movimiento
+
+- [ ] **T045** — Post-update: limpiar intención de agitación; prohibir auto-resume (contrato + test)
+  - **Gate:** T044
+  - **Detenerse si:** se reanuda setpoint no-cero tras OTA automáticamente
+
+---
+
+## Phase 5 — Canary, ACL, idempotencia, recovery (impl)
+
+- [ ] **T050** — Autorizar slice rollout/recovery
+  - **Gate:** T026 o T034 según dependencia acordada; OK humano
+  - **Detenerse si:** rollout incluye cambios UI cosméticos no pedidos
+
+- [ ] **T051** — [P] Tests ACL MQTT OTA + idempotencia redeploy/`updateId`
+  - **Gate:** T050
+  - **Detenerse si:** se debilitan ACL existentes
+
+- [ ] **T052** — Canary + pause/resume + audit (`updateId`, version, device, tenant, reason)
+  - **Gate:** T051
+  - **Detenerse si:** audit contiene token de download o secretos
+
+- [ ] **T053** — Runbook recovery: `timed_out` / `rolled_back` / stuck; procedimiento factory **referenciado** no implementado aquí
+  - **Gate:** T052
+  - **Detenerse si:** recovery exige Secure Boot burn en este slice
+
+- [ ] **T054** — Regresión explícita: 021 command path; no diffs Modbus/B-06/021
+  - **Gate:** T052
+  - **Detenerse si:** cualquier cambio a 021 o handlers STOP heater/pump
+
+---
+
+## Phase 6 — Cierre documental
+
+- [ ] **T060** — Actualizar checklist requirements a PASS con evidencia de tests
+  - **Gate:** fases de impl acordadas completas
+  - **Detenerse si:** se marca DONE sin evidencia
+
+- [ ] **T061** — Nota en AGENTS/spec: 023 no autoriza piloto/producción solo por OTA OK
+  - **Gate:** T060
+  - **Detenerse si:** se afirma “planta lista” por OTA robusta
+
+---
+
+## Dependency graph (resumen)
+
+```text
+T001–T003 (023-A)
+    └─ T010–T015 (023-B)
+         ├─ T020–T026 (confirm/rollback)
+         ├─ T030–T034 (manifest)  [needs T010–T013]
+         ├─ T040–T045 (gates)     [needs T014]
+         └─ T050–T054 (rollout)
+              └─ T060–T061
+```
+
+---
+
+## Out of scope task markers
+
+No crear tareas en este archivo para: Modbus write, B-06, Pre-Motion, 021, SoftAP/provision claim, Secure Boot eFuse, UI marketing.
