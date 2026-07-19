@@ -9,12 +9,14 @@
 #include "../mqtt/MqttManager.h"
 #include "../mqtt/topics.h"
 #include <HTTPClient.h>
+#include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
 #include <esp_app_format.h>
 #include <mbedtls/sha256.h>
 #include <ctime>
+#include <cstring>
 
 // ─── Constantes ───────────────────────────────────────────────────────────────
 
@@ -224,12 +226,16 @@ static bool artifactRefMatchesSha(const char* artifactRef, const char* sha256) {
     return strcmp(artifactRef, expected) == 0;
 }
 
-/** time_valid fail-closed: exige SNTP/`getLocalTime` (no reutilizar fail-open de config). */
+/** time_valid fail-closed: exige epoch SNTP; formatea **UTC** (gmtime), no hora local. */
 static bool otaTimeValidAndNowIso(char* nowIso, size_t nowIsoCap) {
     if (nowIso == nullptr || nowIsoCap < 25) return false;
+    const time_t now = time(nullptr);
+    // Antes de SNTP suele ser < 2021-01-01; fail-closed.
+    if (now < 1609459200) {
+        return false;
+    }
     struct tm timeinfo {};
-    // timeout 0: no esperar; si NTP no sincronizó → false (fail-closed).
-    if (!getLocalTime(&timeinfo, 0)) {
+    if (gmtime_r(&now, &timeinfo) == nullptr) {
         return false;
     }
     const int n = snprintf(
@@ -319,9 +325,13 @@ void OtaManager::handleTrigger(const JsonDocument& doc) {
         publishStatus(fields.updateId, "skipped", "manifest_time_missing");
         return;
     }
-    if (strcmp(nowIso, fields.issuedAt) < 0 ||
-        strcmp(nowIso, fields.expiresAt) >= 0) {
-        LOG_INFO("[OTA] Manifest fuera de ventana issued/expires — rechazado\n");
+    // nowIso es resolución de segundo (.000Z); issued/expires traen ms reales.
+    // Comparar solo YYYY-MM-DDTHH:MM:SS (19 chars) evita rechazo en el mismo segundo.
+    static constexpr size_t kIsoSecondLen = 19;
+    if (strncmp(nowIso, fields.issuedAt, kIsoSecondLen) < 0 ||
+        strncmp(nowIso, fields.expiresAt, kIsoSecondLen) >= 0) {
+        LOG_INFO("[OTA] Manifest fuera de ventana — now=%s issued=%s expires=%s\n",
+                 nowIso, fields.issuedAt, fields.expiresAt);
         publishStatus(fields.updateId, "skipped", "manifest_expired");
         return;
     }
@@ -359,72 +369,39 @@ void OtaManager::handleTrigger(const JsonDocument& doc) {
 
 // ─── downloadAndApply ─────────────────────────────────────────────────────────
 
-bool OtaManager::downloadAndApply(const char* url,
-                                   const char* expectedSha256,
-                                   const char* updateId,
-                                   int expectedSizeBytes,
-                                   uint32_t versionInt) {
-    // ── Configurar TLS ────────────────────────────────────────────────────────
-    WiFiClientSecure tlsClient;
-#ifdef BUILD_ENV_PROD
-    tlsClient.setCACert(TLS_CA_CERT);
-    LOG_INFO("[OTA] TLS: verificación de certificado habilitada\n");
-#else
-  #ifdef TLS_DEV_SKIP_VERIFY
-    if (TLS_DEV_SKIP_VERIFY) {
-        tlsClient.setInsecure();
-        LOG_INFO("[OTA] TLS: verificación omitida (DEV)\n");
-    } else {
-        tlsClient.setCACert(TLS_CA_CERT);
-    }
-  #else
-    tlsClient.setCACert(TLS_CA_CERT);
-  #endif
-#endif
+// ─── downloadAndApply ─────────────────────────────────────────────────────────
 
-    HTTPClient http;
-    http.setTimeout(OTA_HTTP_TIMEOUT_MS);
-
-    if (!http.begin(tlsClient, url)) {
-        LOG_INFO("[OTA] Error: no se pudo inicializar HTTPClient para %s\n", url);
-        publishStatus(updateId, "error", "No se pudo inicializar HTTPClient");
-        return false;
-    }
-
-    const int httpCode = http.GET();
-    if (httpCode != HTTP_CODE_OK) {
-        LOG_INFO("[OTA] Error HTTP: %d\n", httpCode);
-        http.end();
-        publishStatus(updateId, "error", "HTTP error en descarga");
-        return false;
-    }
-
+/** Cuerpo compartido tras http.begin + GET OK. El WiFiClient debe seguir vivo. */
+static bool otaFinishDownload(HTTPClient& http,
+                              const char* expectedSha256,
+                              const char* updateId,
+                              int expectedSizeBytes,
+                              uint32_t versionInt,
+                              OtaManager* self) {
     const int contentLength = http.getSize();
     if (contentLength <= 0) {
         LOG_INFO("[OTA] Error: Content-Length no disponible o inválido (%d)\n", contentLength);
         http.end();
-        publishStatus(updateId, "error", "Content-Length invalido");
+        self->publishStatus(updateId, "error", "Content-Length invalido");
         return false;
     }
     if (expectedSizeBytes > 0 && contentLength != expectedSizeBytes) {
         LOG_INFO("[OTA] sizeBytes mismatch: header=%d manifest=%d — no flash\n",
                  contentLength, expectedSizeBytes);
         http.end();
-        publishStatus(updateId, "error", "size_mismatch");
+        self->publishStatus(updateId, "error", "size_mismatch");
         return false;
     }
 
     LOG_INFO("[OTA] Descargando %d bytes...\n", contentLength);
 
-    // ── Inicializar Update (solo tras firma + size OK) ─────────────────────────
     if (!Update.begin(contentLength, U_FLASH)) {
         LOG_INFO("[OTA] Error al iniciar Update: %s\n", Update.errorString());
         http.end();
-        publishStatus(updateId, "error", Update.errorString());
+        self->publishStatus(updateId, "error", Update.errorString());
         return false;
     }
 
-    // ── Inicializar SHA256 en streaming ───────────────────────────────────────
     mbedtls_sha256_context sha256ctx;
     mbedtls_sha256_init(&sha256ctx);
     if (mbedtls_sha256_starts_ret(&sha256ctx, 0) != 0) {
@@ -432,14 +409,15 @@ bool OtaManager::downloadAndApply(const char* url,
         Update.abort();
         http.end();
         mbedtls_sha256_free(&sha256ctx);
-        publishStatus(updateId, "error", "Error al inicializar SHA256");
+        self->publishStatus(updateId, "error", "Error al inicializar SHA256");
         return false;
     }
 
-    // ── Descargar y escribir en chunks ────────────────────────────────────────
+    // Buffer estático: evita ~4 KB extra en el stack junto a HTTPClient.
+    static uint8_t buf[OTA_CHUNK_SIZE];
     WiFiClient* stream = http.getStreamPtr();
-    uint8_t     buf[OTA_CHUNK_SIZE];
-    int         written = 0;
+    int written = 0;
+    int lastPct = -1;
 
     while (http.connected() && written < contentLength) {
         const size_t available = stream->available();
@@ -449,7 +427,7 @@ bool OtaManager::downloadAndApply(const char* url,
         }
 
         const size_t toRead = min(available, sizeof(buf));
-        const int    read   = stream->readBytes(buf, toRead);
+        const int read = stream->readBytes(buf, toRead);
         if (read <= 0) break;
 
         mbedtls_sha256_update_ret(&sha256ctx, buf, (size_t)read);
@@ -460,15 +438,12 @@ bool OtaManager::downloadAndApply(const char* url,
             Update.abort();
             http.end();
             mbedtls_sha256_free(&sha256ctx);
-            publishStatus(updateId, "error", Update.errorString());
+            self->publishStatus(updateId, "error", Update.errorString());
             return false;
         }
 
         written += read;
-
-        // Log de progreso cada 10%
         const int pct = (written * 100) / contentLength;
-        static int lastPct = -1;
         if (pct / 10 > lastPct / 10) {
             lastPct = pct;
             LOG_INFO("[OTA] Progreso: %d%%\n", pct);
@@ -481,52 +456,46 @@ bool OtaManager::downloadAndApply(const char* url,
         LOG_INFO("[OTA] Error: descarga incompleta (%d/%d bytes)\n", written, contentLength);
         Update.abort();
         mbedtls_sha256_free(&sha256ctx);
-        publishStatus(updateId, "error", "Descarga incompleta");
+        self->publishStatus(updateId, "error", "Descarga incompleta");
         return false;
     }
 
-    // ── Verificar SHA256 ──────────────────────────────────────────────────────
-    publishStatus(updateId, "verifying");
+    self->publishStatus(updateId, "verifying");
 
     uint8_t hashBytes[32];
     if (mbedtls_sha256_finish_ret(&sha256ctx, hashBytes) != 0) {
         LOG_INFO("[OTA] Error al finalizar SHA256\n");
         Update.abort();
         mbedtls_sha256_free(&sha256ctx);
-        publishStatus(updateId, "error", "Error al finalizar SHA256");
+        self->publishStatus(updateId, "error", "Error al finalizar SHA256");
         return false;
     }
     mbedtls_sha256_free(&sha256ctx);
 
-    // Convertir hash a hex para comparar con el esperado
     char computedHex[65];
     for (int i = 0; i < 32; i++) {
         snprintf(computedHex + i * 2, 3, "%02x", hashBytes[i]);
     }
     computedHex[64] = '\0';
 
-    // Comparación estricta minúscula (ADR-B1)
     if (strcmp(computedHex, expectedSha256) != 0) {
         LOG_INFO("[OTA] SHA256 no coincide!\n  esperado:  %s\n  calculado: %s\n",
                  expectedSha256, computedHex);
         Update.abort();
-        publishStatus(updateId, "error", "SHA256 no coincide — firmware descartado");
+        self->publishStatus(updateId, "error", "SHA256 no coincide — firmware descartado");
         return false;
     }
 
     LOG_INFO("[OTA] SHA256 verificado OK\n");
+    self->publishStatus(updateId, "applying");
 
-    // ── Aplicar update ────────────────────────────────────────────────────────
-    publishStatus(updateId, "applying");
-
-    if (!Update.end(true)) {  // true = marca la nueva partición como boot activo
+    if (!Update.end(true)) {
         LOG_INFO("[OTA] Error al finalizar Update: %s\n", Update.errorString());
-        publishStatus(updateId, "error", Update.errorString());
+        self->publishStatus(updateId, "error", Update.errorString());
         return false;
     }
 
     LOG_INFO("[OTA] Firmware aplicado — reiniciando en 2 s...\n");
-    // Candidato ConfirmedOtaState (pending) antes del reboot.
     OtaImageIdentity candidate{};
     candidate.versionInt = versionInt;
     strncpy(candidate.updateId, updateId, sizeof(candidate.updateId) - 1);
@@ -536,14 +505,83 @@ bool OtaManager::downloadAndApply(const char* url,
     if (!OtaConfirmedStateStore::savePending(candidate)) {
         LOG_INFO("[OTA] Advertencia: no se pudo persistir pending ConfirmedOtaState\n");
     }
-    // Confirm remota (T024): updateId en NVS aparte.
     (void)OtaRemoteConfirmStore::saveBootConfirmed(updateId);
-    publishStatus(updateId, "rebooting");
+    self->publishStatus(updateId, "rebooting");
 
     delay(2000);
     ESP.restart();
-
     return true;
+}
+
+bool OtaManager::downloadAndApply(const char* url,
+                                   const char* expectedSha256,
+                                   const char* updateId,
+                                   int expectedSizeBytes,
+                                   uint32_t versionInt) {
+    HTTPClient http;
+    http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+
+    const bool useTls = (strncmp(url, "https://", 8) == 0);
+
+    // Importante: no construir WiFiClientSecure en el path HTTP (stack overflow / panic).
+    if (useTls) {
+        WiFiClientSecure tlsClient;
+#ifdef BUILD_ENV_PROD
+        tlsClient.setCACert(TLS_CA_CERT);
+        LOG_INFO("[OTA] TLS: verificación de certificado habilitada\n");
+#else
+  #ifdef TLS_DEV_SKIP_VERIFY
+        if (TLS_DEV_SKIP_VERIFY) {
+            tlsClient.setInsecure();
+            LOG_INFO("[OTA] TLS: verificación omitida (DEV)\n");
+        } else {
+            tlsClient.setCACert(TLS_CA_CERT);
+        }
+  #else
+        tlsClient.setInsecure();
+        LOG_INFO("[OTA] TLS: verificación omitida (lab/non-prod)\n");
+  #endif
+#endif
+        if (!http.begin(tlsClient, url)) {
+            LOG_INFO("[OTA] Error: no se pudo inicializar HTTPClient para %s\n", url);
+            publishStatus(updateId, "error", "No se pudo inicializar HTTPClient");
+            return false;
+        }
+        const int httpCode = http.GET();
+        if (httpCode != HTTP_CODE_OK) {
+            LOG_INFO("[OTA] Error HTTP: %d\n", httpCode);
+            http.end();
+            publishStatus(updateId, "error", "HTTP error en descarga");
+            return false;
+        }
+        return otaFinishDownload(
+            http, expectedSha256, updateId, expectedSizeBytes, versionInt, this);
+    }
+
+#ifdef BUILD_ENV_PROD
+    LOG_INFO("[OTA] HTTP plano prohibido en prod\n");
+    publishStatus(updateId, "error", "http_not_allowed_in_prod");
+    return false;
+#else
+    {
+        WiFiClient plainClient;
+        LOG_INFO("[OTA] Descarga HTTP (sin TLS)\n");
+        if (!http.begin(plainClient, url)) {
+            LOG_INFO("[OTA] Error: no se pudo inicializar HTTPClient para %s\n", url);
+            publishStatus(updateId, "error", "No se pudo inicializar HTTPClient");
+            return false;
+        }
+        const int httpCode = http.GET();
+        if (httpCode != HTTP_CODE_OK) {
+            LOG_INFO("[OTA] Error HTTP: %d\n", httpCode);
+            http.end();
+            publishStatus(updateId, "error", "HTTP error en descarga");
+            return false;
+        }
+        return otaFinishDownload(
+            http, expectedSha256, updateId, expectedSizeBytes, versionInt, this);
+    }
+#endif
 }
 
 void OtaManager::flushPendingRemoteStatus() {

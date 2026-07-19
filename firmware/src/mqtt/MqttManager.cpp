@@ -167,7 +167,9 @@ void MqttManager::connectWifi() {
     if (WiFi.status() == WL_CONNECTED) {
         LOG_INFO("\n[WiFi] Conectado — IP: %s\n", WiFi.localIP().toString().c_str());
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-        LOG_VERBOSE("[NTP] Sincronizando tiempo...\n");
+        setenv("TZ", "UTC0", 1);
+        tzset();
+        LOG_VERBOSE("[NTP] Sincronizando tiempo (UTC)...\n");
     } else {
         LOG_INFO("\n[WiFi] Fallo de conexion\n");
     }
