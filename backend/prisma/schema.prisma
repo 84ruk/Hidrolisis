@@ -84,6 +84,19 @@ enum OtaDeployStatus {
   DOWNLOADING
   VERIFYING
   APPLYING
+  /// 023 §8: flash/reboot; esperando confirmación remota de boot
+  PENDING_CONFIRMATION
+  /// 023 §8: boot confirmado (éxito). Preferido frente a SUCCESS legacy.
+  CONFIRMED
+  /// 023 §8: backend no recibió confirm remota a tiempo. ≠ rollback garantizado.
+  TIMED_OUT
+  /// 023 §8: edge/bootloader revirtió (evidencia reportada)
+  ROLLED_BACK
+  /// 023 §8: fallo terminal (hash, firma, I/O…). Preferido frente a ERROR legacy.
+  FAILED
+  /// 023 §8: gate rechazó. Preferido frente a SKIPPED legacy.
+  GATE_SKIPPED
+  /// Legacy F6-A (filas existentes / compat)
   SUCCESS
   ERROR
   SKIPPED
@@ -481,9 +494,12 @@ model OtaDeployment {
   detail      String?
 
   deployedAt  DateTime  @default(now()) @map("deployed_at")
+  /// Inicio de ventana confirmación remota (status → PENDING_CONFIRMATION).
+  pendingConfirmationAt DateTime? @map("pending_confirmation_at")
   completedAt DateTime? @map("completed_at")
 
   @@index([deviceId])
   @@index([status])
+  @@index([status, pendingConfirmationAt])
   @@map("ota_deployments")
 }

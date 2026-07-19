@@ -9,18 +9,10 @@ class MqttManager;
 /**
  * Gestiona actualizaciones OTA seguras (Over-The-Air) para el ESP32.
  *
- * Flujo:
- *   1. El backend publica en reactor/{deviceId}/ota/trigger:
- *        { updateId, version, versionInt, url, sha256 }
- *   2. OtaManager verifica precondiciones:
- *        - Anti-downgrade: versionInt > FIRMWARE_VERSION_INT
- *        - HTTPS obligatorio en env:prod
- *        - Campos requeridos presentes
- *   3. Descarga el binario via HTTPS, verificando SHA256 en streaming.
- *   4. Si hash correcto → escribe en partición OTA inactiva → publica "applying"
- *      → reinicia. El bootloader activa la nueva partición.
- *   5. Si hash incorrecto o error → aborta Update → publica "error".
- *      El firmware anterior queda intacto.
+ * Flujo (023 firmado):
+ *   1. Backend publica manifest firmado + url (url no firmada).
+ *   2. Verifica firma ECDSA, deviceId, time_valid, anti-downgrade — antes de flash.
+ *   3. Descarga HTTPS, sizeBytes + SHA256; solo entonces Update.begin.
  *
  * Seguridad:
  *   - SHA256 verificado en streaming antes de marcar la partición como activa.
@@ -30,12 +22,10 @@ class MqttManager;
  *   - En el primer boot del firmware nuevo, llamar markBootValid() para confirmar
  *     que el firmware arrancó correctamente (cancela rollback automático si habilitado).
  *
- * Uso en main.cpp:
- *   static OtaManager ota;
- *   // en setup():
+ * Uso en main.cpp (023-B1b):
+ *   SafeIoBootstrap → NVS tipado → si PENDING_VERIFY: health → markBootValid
+ *   o markInvalidAndRollbackAndReboot. Luego Wi‑Fi/MQTT.
  *   ota.setMqttManager(&mqtt);
- *   OtaManager::markBootValid();
- *   // en MqttManager se registra el handler OTA y llama ota.handleTrigger(doc)
  */
 class OtaManager {
 public:
@@ -62,16 +52,57 @@ public:
     void setMqttManager(MqttManager* mqtt) { _mqtt = mqtt; }
 
     /**
-     * Marca el firmware actual como válido en el sistema OTA del ESP32.
-     *
-     * Debe llamarse al inicio de setup() después de inicializar los componentes
-     * críticos. Cancela el rollback automático del bootloader (si está habilitado
-     * mediante BOOTLOADER_APP_ROLLBACK_ENABLE en sdkconfig).
-     *
-     * Sin esta llamada, algunos bootloaders revertirán al firmware anterior
-     * en el próximo reboot si detectan que el nuevo no se confirmó.
+     * true si la partición en ejecución está en ESP_OTA_IMG_PENDING_VERIFY.
+     * Si no se puede leer el estado, retorna false (no confirmar por este path).
+     */
+    static bool isRunningImagePendingVerify();
+
+    /**
+     * Loguea por Serial la identidad OTA de la imagen en ejecución:
+     * label (ota_0/ota_1), offset, estado (NEW/PENDING_VERIFY/VALID/…),
+     * FIRMWARE_VERSION / FIRMWARE_VERSION_INT. Para bitácora de laboratorio (023-B1c).
+     */
+    static void logRunningImageIdentity();
+
+    /**
+     * Marca el firmware actual como válido (cancela rollback).
+     * Solo tras healthcheck local OK en PENDING_VERIFY (023-B1b).
      */
     static void markBootValid();
+
+    /**
+     * Diagnóstico local fallido en PENDING_VERIFY: marca inválida y reinicia.
+     * Guard: si la partición NO está en PENDING_VERIFY, no invalida ni reinicia.
+     * Si la API de invalidación falla → esp_restart. Nunca halt indefinido.
+     */
+    static void markInvalidAndRollbackAndReboot();
+
+    /**
+     * Laboratorio 023-B1c: candidata el slot OTA inactivo vía
+     * esp_ota_set_boot_partition() (escribe NEW si rollback ON) y reinicia.
+     *
+     * No usa otatool switch ni MQTT/Update. Fail-closed si:
+     *   - no hay partición inactiva / imagen inválida en el slot destino,
+     *   - la imagen en ejecución está en PENDING_VERIFY,
+     *   - set_boot falla.
+     *
+     * Tras set_boot exitoso loguea el estado del target (espera NEW) antes del reboot.
+     *
+     * @return false si no candidató (no reinicia). true no se observa (reinicia).
+     */
+    static bool candidateInactiveOtaPartitionAndReboot();
+
+    /**
+     * Laboratorio: loguea estado OTA de running + next_update (slots).
+     */
+    static void logOtaSlotStates();
+
+    /**
+     * 023-T024: si hay informe remoto pendiente en NVS y MQTT está up,
+     * publica ota/status (success / error+rolled_back) y limpia NVS.
+     * No-op sin updateId o sin MQTT. No revierte markBootValid.
+     */
+    void flushPendingRemoteStatus();
 
 private:
     MqttManager* _mqtt = nullptr;
@@ -85,5 +116,7 @@ private:
      */
     bool downloadAndApply(const char* url,
                           const char* expectedSha256,
-                          const char* updateId);
+                          const char* updateId,
+                          int expectedSizeBytes,
+                          uint32_t versionInt);
 };

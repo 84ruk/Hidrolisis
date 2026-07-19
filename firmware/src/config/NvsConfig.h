@@ -5,7 +5,9 @@
 /**
  * Configuración operacional del dispositivo.
  * Estos valores se reciben por MQTT y se persisten en NVS (Non-Volatile Storage).
- * Si NVS está vacío o corrupto, se usan los defaults definidos en config.h.
+ *
+ * Carga tipada (023-B1b): ver NvsLoadStatus — corrupción/lectura fallida
+ * NO se convierte silenciosamente en defaults “OK”.
  *
  * NO incluir aquí:
  *   - Pines GPIO (config.h, Capa 1)
@@ -45,6 +47,27 @@ struct RuntimeConfig {
 };
 
 /**
+ * Resultado explícito de carga NVS (023-B1b).
+ * Health OTA solo acepta kOkLoaded | kOkDefaultsDocumented.
+ */
+enum class NvsLoadStatus : int {
+    kOkLoaded = 0,              ///< Namespace principal legible con cfgVer > 0
+    kOkDefaultsDocumented = 1,  ///< NVS accesible, vacío → defaults de config.h
+    kReadFailed = 2,            ///< Preferences/NVS no accesible
+    kCorruptOrIncomplete = 3,   ///< Escritura interrumpida u otra corrupción explícita
+};
+
+struct NvsLoadResult {
+    NvsLoadStatus status = NvsLoadStatus::kReadFailed;
+    RuntimeConfig config{};
+
+    bool okForHealth() const {
+        return status == NvsLoadStatus::kOkLoaded ||
+               status == NvsLoadStatus::kOkDefaultsDocumented;
+    }
+};
+
+/**
  * Persistencia de RuntimeConfig en NVS usando el módulo Preferences de Arduino.
  *
  * Patrón de escritura atómica (dos namespaces):
@@ -52,12 +75,12 @@ struct RuntimeConfig {
  *   2. Copia al namespace principal "rcfg"
  *   3. Borra "rcfg_new"
  *
- * Al boot, si "rcfg_new" existe → se interrumpió la escritura anterior → se descarta.
+ * Al boot, si "rcfg_new" tiene marcador → kCorruptOrIncomplete (no defaults OK).
  */
 class NvsConfig {
 public:
-    /** Carga config desde NVS. Si está vacío o corrupto, retorna defaults de config.h */
-    static RuntimeConfig load();
+    /** Carga tipada desde NVS. Ver NvsLoadStatus. */
+    static NvsLoadResult load();
 
     /** Guarda config con patrón atómico de dos namespaces. Retorna true si éxito. */
     static bool save(const RuntimeConfig& cfg);

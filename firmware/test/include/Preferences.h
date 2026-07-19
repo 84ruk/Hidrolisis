@@ -28,9 +28,16 @@ namespace _prefs_impl {
     }
 }
 
+/** Si true, Preferences::begin() retorna false (simula NVS inaccesible). */
+inline bool& prefs_mock_fail_begin() {
+    static bool fail = false;
+    return fail;
+}
+
 /** Limpia todo el almacenamiento mock — llamar en setUp() de los tests. */
 inline void prefs_mock_reset() {
     _prefs_impl::store().clear();
+    prefs_mock_fail_begin() = false;
 }
 
 class Preferences {
@@ -53,6 +60,9 @@ class Preferences {
 
 public:
     bool begin(const char* name, bool readOnly = false) {
+        if (prefs_mock_fail_begin()) {
+            return false;
+        }
         _ns = name ? name : "";
         _readOnly = readOnly;
         return true;

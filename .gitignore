@@ -27,5 +27,17 @@ Thumbs.db
 
 # Documentación
 *.md
+!AGENTS.md
+!specs/**/*.md
 
 CLAUDE.md
+
+# Fixtures OTA locales (clave privada de prueba — nunca versionar)
+firmware/test/fixtures/local/
+**/*.ota-test-private.pem
+
+# 023-B2a lab keys (pubkey header + privada PKCS8)
+secrets/lab_ota/OtaRootPublicKey.lab.h
+secrets/lab_ota/*.pem
+secrets/lab_ota/*.key
+!secrets/lab_ota/*.example

@@ -1,8 +1,39 @@
 #pragma once
 
 // ─── Firmware ──────────────────────────────────────────────────────────────────
+#ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION     "1.0.0"
+#endif
+#ifndef FIRMWARE_VERSION_INT
 #define FIRMWARE_VERSION_INT 10000U   // major*10000 + minor*100 + patch — para comparación OTA
+#endif
+
+#if defined(OTA_LAB_FORCE_HEALTH_FAIL)
+  #if defined(BUILD_ENV_DEV) || defined(BUILD_ENV_PROD)
+    #error "OTA_LAB_FORCE_HEALTH_FAIL must not be combined with BUILD_ENV_DEV or BUILD_ENV_PROD (lab-only)"
+  #endif
+#endif
+
+#if defined(OTA_LAB_SIGNED)
+  #if defined(BUILD_ENV_PROD)
+    #error "OTA_LAB_SIGNED must not be combined with BUILD_ENV_PROD (lab-only)"
+  #endif
+  #if defined(BUILD_ENV_DEV)
+    #error "OTA_LAB_SIGNED must not be combined with BUILD_ENV_DEV; use BUILD_ENV_LAB"
+  #endif
+  #if !defined(BUILD_ENV_LAB)
+    #error "OTA_LAB_SIGNED requires BUILD_ENV_LAB=1"
+  #endif
+#endif
+
+#if defined(OTA_PROD_SIGNED)
+  #if !defined(BUILD_ENV_PROD)
+    #error "OTA_PROD_SIGNED requires BUILD_ENV_PROD=1"
+  #endif
+  #if defined(OTA_LAB_SIGNED) || defined(BUILD_ENV_LAB) || defined(BUILD_ENV_DEV)
+    #error "OTA_PROD_SIGNED must not combine with lab/dev flags"
+  #endif
+#endif
 
 // ─── WiFi ──────────────────────────────────────────────────────────────────────
 // Las credenciales WiFi se recopilan en el portal SoftAP durante el provisioning
@@ -43,6 +74,17 @@
 #else
   #ifndef PROVISION_URL
     #define PROVISION_URL   ""
+  #endif
+#endif
+
+// ─── OTA HTTPS host allowlist (ADR-B1 §3.4 / T030) ────────────────────────────
+// CSV de hosts permitidos para URL de descarga. Fail-closed si vacío.
+// Prod: definir en build, p. ej. -DOTA_HTTPS_HOST_ALLOWLIST=\"api.example.com\"
+#ifndef OTA_HTTPS_HOST_ALLOWLIST
+  #ifdef BUILD_ENV_PROD
+    #define OTA_HTTPS_HOST_ALLOWLIST ""
+  #else
+    #define OTA_HTTPS_HOST_ALLOWLIST "localhost,127.0.0.1"
   #endif
 #endif
 

@@ -49,6 +49,20 @@ export default () => {
       storagePath:        value.OTA_STORAGE_PATH as string | undefined,
       baseUrl:            value.OTA_BASE_URL as string,
       tokenExpiryMinutes: value.OTA_TOKEN_EXPIRY_MINUTES as number,
+      remoteConfirmTimeoutMinutes:
+        value.OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES as number,
+      confirmWatchdogIntervalMs:
+        value.OTA_CONFIRM_WATCHDOG_INTERVAL_MS as number,
+      manifestWindowMinutes: value.OTA_MANIFEST_WINDOW_MINUTES as number,
+      manifestKeyId: value.OTA_MANIFEST_KEY_ID as string,
+      manifestChannel: value.OTA_MANIFEST_CHANNEL as string,
+      manifestPrivateKeyPem: value.OTA_MANIFEST_PRIVATE_KEY_PEM as
+        | string
+        | undefined,
+      manifestPrivateKeyFile: value.OTA_MANIFEST_PRIVATE_KEY_FILE as
+        | string
+        | undefined,
+      downloadHostAllowlist: value.OTA_DOWNLOAD_HOST_ALLOWLIST as string,
     },
     CONFIG_ACK_TIMEOUT_MS: value.CONFIG_ACK_TIMEOUT_MS,
     CONFIG_RETRY_INTERVAL_MS: value.CONFIG_RETRY_INTERVAL_MS,

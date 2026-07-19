@@ -4,12 +4,15 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
-import { OtaDeployStatus } from '@prisma/client';
-import { createHash, randomBytes } from 'crypto';
+import { DeviceStatus, OtaDeployStatus } from '@prisma/client';
+import { createHash, createPublicKey, randomBytes } from 'crypto';
 import { createReadStream, existsSync } from 'fs';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import { join } from 'path';
@@ -18,13 +21,51 @@ import { MqttService } from '../mqtt/mqtt.service';
 import { MQTT_EVENTS, OtaStatusPayload } from '../mqtt/mqtt.types';
 import { UploadFirmwareDto } from './dto/ota.dto';
 import type { ReadStream } from 'fs';
+import {
+  isOtaDeployFailureCount,
+  isOtaDeploySuccess,
+  resolveOtaDeployStatusUpdate,
+} from './ota-deploy-status.machine';
+import {
+  isRemoteConfirmTimedOut,
+  OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES,
+  OTA_REMOTE_CONFIRM_TIMEOUT_MS,
+  OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL,
+} from './ota-remote-confirm.policy';
+import {
+  artifactRefFromSha256,
+  assertArtifactRefMatchesSha256,
+  isDownloadHostAllowed,
+  toManifestTimestamp,
+  type OtaManifestFields,
+} from './ota-manifest.canonical';
+import { signOtaManifest, verifyOtaManifest } from './ota-manifest.crypto';
+import {
+  manifestPrivateKeyConfigMessage,
+  resolveManifestPrivateKeyPem,
+} from './ota-manifest-private-key';
 
 @Injectable()
-export class OtaService {
+export class OtaService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OtaService.name);
   private readonly storagePath: string;
   private readonly baseUrl: string;
   private readonly tokenExpiryMinutes: number;
+  private readonly remoteConfirmTimeoutMs: number;
+  private readonly confirmWatchdogIntervalMs: number;
+  private readonly manifestWindowMinutes: number;
+  private readonly manifestKeyId: string;
+  private readonly manifestChannel: string;
+  private readonly manifestPrivateKeyPem: string | undefined;
+  private readonly manifestPrivateKeySource: 'pem' | 'file' | undefined;
+  private readonly manifestPrivateKeyResolveFailure:
+    | 'missing'
+    | 'both'
+    | 'file_unreadable'
+    | 'file_empty'
+    | undefined;
+  private readonly downloadHostAllowlist: string;
+  private confirmWatchdogTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -35,6 +76,57 @@ export class OtaService {
       this.config.get<string>('ota.storagePath') ?? join(process.cwd(), 'ota-uploads');
     this.baseUrl           = this.config.get<string>('ota.baseUrl')!;
     this.tokenExpiryMinutes = this.config.get<number>('ota.tokenExpiryMinutes') ?? 60;
+
+    const confirmMinutes =
+      this.config.get<number>('ota.remoteConfirmTimeoutMinutes') ??
+      OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES;
+    this.remoteConfirmTimeoutMs =
+      confirmMinutes > 0
+        ? confirmMinutes * 60 * 1000
+        : OTA_REMOTE_CONFIRM_TIMEOUT_MS;
+
+    const watchdogMs = this.config.get<number>('ota.confirmWatchdogIntervalMs');
+    this.confirmWatchdogIntervalMs =
+      watchdogMs && watchdogMs >= 10_000 ? watchdogMs : 60_000;
+
+    this.manifestWindowMinutes =
+      this.config.get<number>('ota.manifestWindowMinutes') ?? 15;
+    this.manifestKeyId =
+      this.config.get<string>('ota.manifestKeyId') ?? 'root-test-1';
+    this.manifestChannel =
+      this.config.get<string>('ota.manifestChannel') ?? 'stable';
+    const keyResolved = resolveManifestPrivateKeyPem({
+      pemFromEnv: this.config.get<string>('ota.manifestPrivateKeyPem'),
+      filePathFromEnv: this.config.get<string>('ota.manifestPrivateKeyFile'),
+    });
+    if (keyResolved.ok) {
+      this.manifestPrivateKeyPem = keyResolved.pem;
+      this.manifestPrivateKeySource = keyResolved.source;
+      this.manifestPrivateKeyResolveFailure = undefined;
+    } else {
+      this.manifestPrivateKeyPem = undefined;
+      this.manifestPrivateKeySource = undefined;
+      this.manifestPrivateKeyResolveFailure = keyResolved.reason;
+    }
+    this.downloadHostAllowlist =
+      this.config.get<string>('ota.downloadHostAllowlist') ?? 'localhost,127.0.0.1';
+  }
+
+  onModuleInit(): void {
+    this.confirmWatchdogTimer = setInterval(() => {
+      void this.expirePendingConfirmations();
+    }, this.confirmWatchdogIntervalMs);
+    this.confirmWatchdogTimer.unref?.();
+    this.logger.log(
+      `OTA confirm watchdog cada ${this.confirmWatchdogIntervalMs}ms; timeout remoto=${this.remoteConfirmTimeoutMs}ms (timed_out ≠ rollback); manifestKey=${this.manifestPrivateKeySource ?? 'none'}`,
+    );
+  }
+
+  onModuleDestroy(): void {
+    if (this.confirmWatchdogTimer) {
+      clearInterval(this.confirmWatchdogTimer);
+      this.confirmWatchdogTimer = undefined;
+    }
   }
 
   // ──────────────────────────────────────────────────────────────────────────────
@@ -195,9 +287,22 @@ export class OtaService {
    * El token se devuelve al caller solo en esta respuesta — no se puede recuperar después.
    */
   async deploy(firmwareId: string, deviceId: string, actorId?: string) {
+    if (!this.manifestPrivateKeyPem?.trim()) {
+      throw new ServiceUnavailableException(
+        manifestPrivateKeyConfigMessage(this.manifestPrivateKeyResolveFailure),
+      );
+    }
+
     const firmware = await this.prisma.firmwareRelease.findUnique({
       where: { id: firmwareId },
-      select: { id: true, version: true, versionInt: true, sha256: true },
+      select: {
+        id: true,
+        version: true,
+        versionInt: true,
+        sha256: true,
+        fileSize: true,
+        targetBoard: true,
+      },
     });
     if (!firmware) throw new NotFoundException(`Firmware ${firmwareId} no encontrado`);
 
@@ -213,7 +318,13 @@ export class OtaService {
     // Generar token de descarga
     const plainToken = randomBytes(32).toString('hex');
     const tokenHash  = createHash('sha256').update(plainToken).digest('hex');
-    const tokenExpiresAt = new Date(Date.now() + this.tokenExpiryMinutes * 60_000);
+
+    const issuedAt = new Date();
+    const windowMs = this.manifestWindowMinutes * 60_000;
+    const expiresAt = new Date(issuedAt.getTime() + windowMs);
+    // Token ≤ ventana de manifest (ADR-B1).
+    const tokenTtlMs = Math.min(this.tokenExpiryMinutes * 60_000, windowMs);
+    const tokenExpiresAt = new Date(issuedAt.getTime() + tokenTtlMs);
 
     const deployment = await this.prisma.otaDeployment.create({
       data: {
@@ -226,21 +337,84 @@ export class OtaService {
       select: { id: true, updateId: true, deployedAt: true, tokenExpiresAt: true },
     });
 
-    // Construir URL de descarga
-    const downloadUrl = `${this.baseUrl}/ota/download/${plainToken}`;
+    const sha256 = firmware.sha256.toLowerCase();
+    const artifactRef = artifactRefFromSha256(sha256);
+    if (!assertArtifactRefMatchesSha256(artifactRef, sha256)) {
+      throw new BadRequestException('artifactRef inconsistente con sha256');
+    }
 
-    // Publicar trigger MQTT (QoS 1, not retained)
-    const triggerPayload = JSON.stringify({
-      updateId:   deployment.updateId,
-      version:    firmware.version,
+    const fields: OtaManifestFields = {
+      schemaVersion: 1,
+      keyId: this.manifestKeyId,
+      target: firmware.targetBoard,
+      channel: this.manifestChannel,
+      version: firmware.version,
       versionInt: firmware.versionInt,
-      url:        downloadUrl,
-      sha256:     firmware.sha256,
+      updateId: deployment.updateId,
+      deviceId,
+      artifactRef,
+      sizeBytes: firmware.fileSize,
+      sha256,
+      issuedAt: toManifestTimestamp(issuedAt),
+      expiresAt: toManifestTimestamp(expiresAt),
+    };
+
+    let signature: string;
+    try {
+      const signed = signOtaManifest(fields, this.manifestPrivateKeyPem);
+      signature = signed.signature;
+      // Clave válida: roundtrip verify con pubkey derivada (fail-closed).
+      const pubPem = createPublicKey(this.manifestPrivateKeyPem)
+        .export({ type: 'spki', format: 'pem' })
+        .toString();
+      if (!verifyOtaManifest(fields, signature, pubPem)) {
+        throw new Error('signature self-verify failed');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'sign failed';
+      this.logger.error(`OTA manifest sign failed: ${message}`);
+      await this.prisma.otaDeployment.update({
+        where: { id: deployment.id },
+        data: {
+          status: OtaDeployStatus.FAILED,
+          detail: 'manifest_sign_failed',
+          completedAt: new Date(),
+        },
+      });
+      throw new ServiceUnavailableException('No se pudo firmar el manifest OTA');
+    }
+
+    // URL/token NO forman parte del material firmado (ADR-B1 §3.3).
+    const downloadUrl = `${this.baseUrl}/ota/download/${plainToken}`;
+    const requireHttps = process.env.NODE_ENV === 'production';
+    if (
+      !isDownloadHostAllowed(downloadUrl, this.downloadHostAllowlist, {
+        requireHttps,
+      })
+    ) {
+      await this.prisma.otaDeployment.update({
+        where: { id: deployment.id },
+        data: {
+          status: OtaDeployStatus.FAILED,
+          detail: 'download_host_not_allowed',
+          completedAt: new Date(),
+        },
+      });
+      throw new BadRequestException(
+        'OTA_BASE_URL host no está en OTA_DOWNLOAD_HOST_ALLOWLIST',
+      );
+    }
+
+    const triggerPayload = JSON.stringify({
+      ...fields,
+      signature,
+      url: downloadUrl,
     });
     this.mqtt.publish(`reactor/${deviceId}/ota/trigger`, triggerPayload, { qos: 1 });
 
+    // No loguear token ni URL completa con token.
     this.logger.log(
-      `OTA deploy iniciado — firmware v${firmware.version} → device "${deviceId}" (updateId: ${deployment.updateId})`,
+      `OTA deploy firmado — firmware v${firmware.version} → device="${deviceId}" updateId="${deployment.updateId}" keyId="${fields.keyId}"`,
     );
 
     return {
@@ -250,8 +424,7 @@ export class OtaService {
       deviceId,
       tokenExpiresAt: deployment.tokenExpiresAt,
       deployedAt: deployment.deployedAt,
-      // downloadToken: se incluye aquí para que el operador pueda monitorear la URL si necesita
-      // NO lo registramos en auditoría — el token es sensible.
+      expiresAt: fields.expiresAt,
     };
   }
 
@@ -328,34 +501,35 @@ export class OtaService {
       return;
     }
 
-    const terminalStatuses: OtaDeployStatus[] = [
-      OtaDeployStatus.SUCCESS,
-      OtaDeployStatus.ERROR,
-      OtaDeployStatus.SKIPPED,
-    ];
+    const resolved = resolveOtaDeployStatusUpdate(
+      deployment.status,
+      status,
+      detail,
+    );
 
-    // No sobrescribir estados terminales
-    if (terminalStatuses.includes(deployment.status)) {
+    if (!resolved.ok) {
       this.logger.verbose(
-        `OTA status "${status}" ignorado — deployment ${updateId} ya está en estado terminal "${deployment.status}"`,
+        `OTA status "${status}" ignorado — deployment ${updateId} (${resolved.reason}) actual="${deployment.status}"`,
       );
       return;
     }
 
-    const newStatus = this.mapOtaStatus(status);
-    const isTerminal = terminalStatuses.includes(newStatus);
+    const newStatus = resolved.next as OtaDeployStatus;
 
     await this.prisma.otaDeployment.update({
       where: { id: deployment.id },
       data: {
         status:      newStatus,
         detail:      detail ?? null,
-        completedAt: isTerminal ? new Date() : undefined,
+        completedAt: resolved.terminal ? new Date() : undefined,
+        ...(newStatus === OtaDeployStatus.PENDING_CONFIRMATION && {
+          pendingConfirmationAt: new Date(),
+        }),
       },
     });
 
     // Si el OTA fue exitoso, actualizar el device
-    if (newStatus === OtaDeployStatus.SUCCESS) {
+    if (isOtaDeploySuccess(newStatus)) {
       const firmware = await this.prisma.firmwareRelease.findUnique({
         where: { id: deployment.firmwareId },
         select: { version: true },
@@ -370,7 +544,7 @@ export class OtaService {
           },
         });
       }
-    } else if (newStatus === OtaDeployStatus.ERROR) {
+    } else if (isOtaDeployFailureCount(newStatus)) {
       await this.prisma.device.update({
         where: { deviceId },
         data: { otaFailureCount: { increment: 1 } },
@@ -382,16 +556,64 @@ export class OtaService {
     );
   }
 
-  private mapOtaStatus(raw: string): OtaDeployStatus {
-    const map: Record<string, OtaDeployStatus> = {
-      downloading: OtaDeployStatus.DOWNLOADING,
-      verifying:   OtaDeployStatus.VERIFYING,
-      applying:    OtaDeployStatus.APPLYING,
-      rebooting:   OtaDeployStatus.APPLYING, // rebooting → todavía en APPLYING hasta recibir heartbeat
-      success:     OtaDeployStatus.SUCCESS,
-      error:       OtaDeployStatus.ERROR,
-      skipped:     OtaDeployStatus.SKIPPED,
-    };
-    return map[raw.toLowerCase()] ?? OtaDeployStatus.ERROR;
+  /**
+   * Watchdog T025: PENDING_CONFIRMATION vencida → TIMED_OUT.
+   * Significa “confirmación remota no recibida”; NO marca rollback ni incrementa
+   * otaFailureCount.
+   */
+  async expirePendingConfirmations(now: Date = new Date()): Promise<number> {
+    const pending = await this.prisma.otaDeployment.findMany({
+      where: { status: OtaDeployStatus.PENDING_CONFIRMATION },
+      select: {
+        id: true,
+        updateId: true,
+        deviceId: true,
+        pendingConfirmationAt: true,
+      },
+    });
+
+    let expired = 0;
+    for (const row of pending) {
+      if (
+        !isRemoteConfirmTimedOut(
+          row.pendingConfirmationAt,
+          now,
+          this.remoteConfirmTimeoutMs,
+        )
+      ) {
+        continue;
+      }
+
+      const updated = await this.prisma.otaDeployment.updateMany({
+        where: {
+          id: row.id,
+          status: OtaDeployStatus.PENDING_CONFIRMATION,
+        },
+        data: {
+          status: OtaDeployStatus.TIMED_OUT,
+          detail: OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL,
+          completedAt: now,
+        },
+      });
+
+      if (updated.count === 0) {
+        continue;
+      }
+
+      expired += 1;
+
+      // Sale de UPDATING; heartbeat recalculará ONLINE/STALE/OFFLINE.
+      // No incrementar otaFailureCount: timed_out ≠ fallo/rollback local.
+      await this.prisma.device.updateMany({
+        where: { deviceId: row.deviceId, status: DeviceStatus.UPDATING },
+        data: { status: DeviceStatus.OFFLINE },
+      });
+
+      this.logger.warn(
+        `OTA timed_out (remoto no confirmado, ≠ rollback) — device="${row.deviceId}" updateId="${row.updateId}"`,
+      );
+    }
+
+    return expired;
   }
 }

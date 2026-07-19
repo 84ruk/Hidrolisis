@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
+#include <cstring>
 #include "config.h"
 #include "safety_limits.h"
 #include "sensors/TemperatureSensor.h"
@@ -16,6 +17,11 @@
 #include "config/WifiCredentials.h"
 #include "provision/Provisioning.h"
 #include "ota/OtaManager.h"
+#include "ota/SafeIoBootstrap.h"
+#include "ota/OtaLocalHealthcheck.h"
+#include "ota/OtaBootConfirmOrder.h"
+#include "ota/OtaRemoteConfirmStore.h"
+#include "ota/OtaConfirmedStateStore.h"
 
 // ─── Instancias globales ───────────────────────────────────────────────────────
 static TemperatureSensor tempSensor;
@@ -34,6 +40,7 @@ static RuntimeConfig runtimeCfg;
 
 static unsigned long lastTelemetryMs  = 0;
 static unsigned long lastHeartbeatMs  = 0;
+static bool          s_otaRemoteFlushed = false;
 
 #define HEARTBEAT_INTERVAL_MS  30000UL  // 30 segundos
 
@@ -266,6 +273,13 @@ static bool isLoopbackHost(const char* host) {
 
 // ─── Setup ────────────────────────────────────────────────────────────────────
 void setup() {
+    // ── 0. Safe I/O bootstrap OFF (placa/compilación; sin NVS ni red) ─────────
+    // Obligatoria antes de PENDING_VERIFY y de cargar NVS (023-B1b).
+    if (!SafeIoBootstrap::driveCompileTimeOff()) {
+        Serial.begin(115200);
+        LOG_INFO("[BOOT] SafeIoBootstrap FALLÓ — salidas no confirmadas en OFF\n");
+    }
+
     Serial.begin(115200);
     Serial.println();
     Serial.println("[BOOT] 1 after Serial.begin");
@@ -277,23 +291,75 @@ void setup() {
     delay(500);
     LOG_INFO("\n=== Reactor de Hidrolisis Enzimatica ===\n");
     LOG_INFO("[FW] Version: %s\n", FIRMWARE_VERSION);
+    OtaManager::logRunningImageIdentity();
 
-    // Marcar firmware como válido en el sistema OTA del ESP32.
-    // Cancela el rollback automático si BOOTLOADER_APP_ROLLBACK_ENABLE está habilitado.
-    // En firmware de fábrica (sin OTA previa) es un no-op seguro.
-    OtaManager::markBootValid();
-
-    // ── 1. Cargar config de NVS ───────────────────────────────────────────────
-    runtimeCfg = nvsConfig.load();
-    LOG_INFO("[NVS] Config v%d cargada\n", runtimeCfg.configVersion);
+    // ── 1. NVS/config con resultado tipado (023-B1b) ──────────────────────────
+    const NvsLoadResult nvsResult = NvsConfig::load();
+    if (nvsResult.okForHealth()) {
+        runtimeCfg = nvsResult.config;
+    } else {
+        // Fallo explícito: no fingir health OK. Para operación no-PENDING usamos
+        // defaults de compilación (seguros documentados) sin marcar NVS como OK.
+        LOG_INFO("[NVS] Carga no OK para health (status=%d) — runtime defaults\n",
+                 static_cast<int>(nvsResult.status));
+        runtimeCfg = RuntimeConfig{};
+    }
+    LOG_INFO("[NVS] Config v%d (status=%d)\n",
+             runtimeCfg.configVersion, static_cast<int>(nvsResult.status));
     safety.setLimits(runtimeCfg.safetyTempMaxC, runtimeCfg.pumpMaxPulsesHour);
     fsm.setSensorMode(runtimeCfg.sensorMode == 1 ? SensorMode::Commissioning : SensorMode::Required);
     fsm.setPrecheckTicks(runtimeCfg.precheckTicks);
     Serial.println("[BOOT] 3 after config");
     delay(200);
 
+    // ── 1b. Gate OTA PENDING_VERIFY (antes de Wi‑Fi/MQTT/provisioning) ────────
+    if (OtaManager::isRunningImagePendingVerify()) {
+        LOG_INFO("[OTA] Imagen en PENDING_VERIFY — healthcheck local\n");
+        OtaBootConfirmOrder bootOrder;
+
+        const bool safeIoIdle = SafeIoBootstrap::verifyOutputsIdle();
+        const bool stabilityOk = OtaLocalHealthcheck::runStartupStabilityWindow();
+        OtaLocalHealthcheck::Inputs healthIn;
+        healthIn.safeIoIdle = safeIoIdle;
+        healthIn.nvsStatus = nvsResult.status;
+        healthIn.stabilityWindowPassed = stabilityOk;
+        const bool healthOk = OtaLocalHealthcheck::evaluate(healthIn);
+
+        if (healthOk && bootOrder.noteLocalHealthPassed() &&
+            bootOrder.confirmLocalBoot()) {
+            OtaManager::markBootValid();
+            LOG_INFO("[OTA] Boot local confirmado (sin depender de red)\n");
+            OtaManager::logRunningImageIdentity();
+            const auto rec = OtaConfirmedStateStore::reconcileOnBoot(
+                FIRMWARE_VERSION_INT, /*wasPendingVerify=*/true, /*localHealthOk=*/true);
+            LOG_INFO("[OTA] ConfirmedOtaState reconcile=%d\n", static_cast<int>(rec));
+        } else {
+#ifdef OTA_LAB_FORCE_HEALTH_FAIL
+            LOG_INFO("[OTA] LAB: health forzado a FAIL (OTA_LAB_FORCE_HEALTH_FAIL)\n");
+#endif
+            LOG_INFO("[OTA] Health FAIL (safeIo=%d nvs=%d stable=%d) — rollback\n",
+                     safeIoIdle ? 1 : 0,
+                     static_cast<int>(nvsResult.status),
+                     stabilityOk ? 1 : 0);
+            (void)OtaConfirmedStateStore::reconcileOnBoot(
+                FIRMWARE_VERSION_INT, true, false);
+            const OtaRemotePending pend = OtaRemoteConfirmStore::load();
+            if (pend.updateId[0] != '\0') {
+                (void)OtaRemoteConfirmStore::saveRolledBack(pend.updateId);
+            }
+            OtaManager::markInvalidAndRollbackAndReboot();  // no retorna
+        }
+    } else {
+        // Brownout / post-rollback: reconciliar pending vs imagen actual.
+        const auto rec = OtaConfirmedStateStore::reconcileOnBoot(
+            FIRMWARE_VERSION_INT, /*wasPendingVerify=*/false, /*localHealthOk=*/false);
+        if (rec == OtaConfirmReconcileResult::kBlockedNeedsReconcile) {
+            LOG_INFO("[OTA] ConfirmedOtaState bloqueado tras reconciliación\n");
+        }
+    }
+
     // ── 2. Credenciales MQTT y WiFi (NVS) ────────────────────────────────────
-    // Provisioning ANTES del hardware: el portal SoftAP no requiere sensores I2C.
+    // Provisioning ANTES del hardware restante: el portal SoftAP no requiere sensores I2C.
     // Primer arranque → provisioning via portal SoftAP captivo.
     // Arranques subsiguientes → credenciales desde NVS.
     //
@@ -386,12 +452,73 @@ void setup() {
 
     LOG_INFO("[OK] Setup completo\n");
     Serial.println("[BOOT] 9 setup complete");
+#if !defined(BUILD_ENV_PROD)
+    Serial.println("[OTA] LAB serial: LAB_OTA_STATUS | LAB_OTA_SLOTS | LAB_OTA_CANDIDATE | LAB_OTA_HELP");
+    Serial.println("[OTA] LAB: verifyRollbackLater=deferred");
+#endif
     delay(200);
 }
 
+#if !defined(BUILD_ENV_PROD)
+/**
+ * Comandos serial de laboratorio 023-B1c (no disponibles en prod).
+ * Candidatura usa esp_ota_set_boot_partition — no otatool switch.
+ */
+static void pollLabOtaSerialCommands() {
+    static char buf[64];
+    static size_t len = 0;
+
+    while (Serial.available() > 0) {
+        const int c = Serial.read();
+        if (c < 0) {
+            break;
+        }
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '\n') {
+            buf[len] = '\0';
+            if (len > 0) {
+                if (strcmp(buf, "LAB_OTA_HELP") == 0) {
+                    Serial.println("[OTA] LAB cmds: LAB_OTA_STATUS | LAB_OTA_SLOTS | "
+                                   "LAB_OTA_CANDIDATE | LAB_OTA_HELP");
+                    Serial.println("[OTA] LAB: erase otadata (host) → write inactivo → "
+                                   "LAB_OTA_CANDIDATE; post_set debe ser NEW");
+                } else if (strcmp(buf, "LAB_OTA_STATUS") == 0) {
+                    OtaManager::logRunningImageIdentity();
+                } else if (strcmp(buf, "LAB_OTA_SLOTS") == 0) {
+                    OtaManager::logOtaSlotStates();
+                } else if (strcmp(buf, "LAB_OTA_CANDIDATE") == 0) {
+                    Serial.println("[OTA] LAB: candidata slot inactivo…");
+                    (void)OtaManager::candidateInactiveOtaPartitionAndReboot();
+                } else {
+                    Serial.printf("[OTA] LAB cmd desconocido: %s\n", buf);
+                }
+            }
+            len = 0;
+            continue;
+        }
+        if (len + 1 < sizeof(buf)) {
+            buf[len++] = static_cast<char>(c);
+        } else {
+            len = 0;  // overflow → descartar línea
+        }
+    }
+}
+#endif
+
 // ─── Loop ─────────────────────────────────────────────────────────────────────
 void loop() {
+#if !defined(BUILD_ENV_PROD)
+    pollLabOtaSerialCommands();
+#endif
     mqtt.loop();
+
+    // 023-T024: confirm/rolled_back remoto tras health local (cuando MQTT conecta).
+    if (!s_otaRemoteFlushed && mqtt.connected()) {
+        ota.flushPendingRemoteStatus();
+        s_otaRemoteFlushed = true;
+    }
 
     // ── Reconexión tras rotación de credenciales (F4-B) ───────────────────────
     // El flag se activa en handleCredentialsRotation() (dentro del callback MQTT).

@@ -7,6 +7,9 @@
 #include <cstdarg>
 #include <cstring>
 #include <string>
+#include <map>
+#include <vector>
+#include <utility>
 
 // ─── String ──────────────────────────────────────────────────────────────────
 // Stub de Arduino String que delega en std::string.
@@ -84,6 +87,87 @@ struct _SerialStub {
 };
 
 extern _SerialStub Serial;
+
+// ─── GPIO mínimo (SafeIoBootstrap / native) ──────────────────────────────────
+#ifndef HIGH
+#define HIGH 0x1
+#endif
+#ifndef LOW
+#define LOW  0x0
+#endif
+#ifndef OUTPUT
+#define OUTPUT 0x1
+#endif
+#ifndef INPUT
+#define INPUT 0x0
+#endif
+
+namespace _gpio_mock {
+inline std::map<uint8_t, uint8_t>& levels() {
+    static std::map<uint8_t, uint8_t> s;
+    return s;
+}
+inline std::map<uint8_t, uint8_t>& modes() {
+    static std::map<uint8_t, uint8_t> s;
+    return s;
+}
+inline std::map<uint8_t, bool>& highZ() {
+    static std::map<uint8_t, bool> s;
+    return s;
+}
+inline unsigned& resetCount() {
+    static unsigned n = 0;
+    return n;
+}
+/** Historial de niveles escritos (detectar transición a ON). */
+inline std::vector<std::pair<uint8_t, uint8_t>>& writeLog() {
+    static std::vector<std::pair<uint8_t, uint8_t>> s;
+    return s;
+}
+}  // namespace _gpio_mock
+
+inline void gpio_mock_reset() {
+    _gpio_mock::levels().clear();
+    _gpio_mock::modes().clear();
+    _gpio_mock::highZ().clear();
+    _gpio_mock::resetCount() = 0;
+    _gpio_mock::writeLog().clear();
+}
+
+inline void pinMode(uint8_t pin, uint8_t mode) {
+    _gpio_mock::modes()[pin] = mode;
+    if (mode == OUTPUT) {
+        _gpio_mock::highZ()[pin] = false;
+    }
+}
+
+inline void digitalWrite(uint8_t pin, uint8_t val) {
+    const uint8_t level = val ? HIGH : LOW;
+    _gpio_mock::levels()[pin] = level;
+    _gpio_mock::writeLog().push_back({pin, level});
+    // Escribir implica drive; no alta-Z.
+    _gpio_mock::highZ()[pin] = false;
+}
+
+inline int digitalRead(uint8_t pin) {
+    if (_gpio_mock::highZ()[pin]) {
+        return -1;  // alta impedancia modelada
+    }
+    auto it = _gpio_mock::levels().find(pin);
+    return it == _gpio_mock::levels().end() ? 0 : static_cast<int>(it->second);
+}
+
+/** Modelo de gpio_reset_pin: alta-Z / INPUT (glitch de relé). */
+inline void gpio_reset_pin(int pin) {
+    _gpio_mock::resetCount()++;
+    _gpio_mock::modes()[static_cast<uint8_t>(pin)] = INPUT;
+    _gpio_mock::highZ()[static_cast<uint8_t>(pin)] = true;
+    _gpio_mock::levels().erase(static_cast<uint8_t>(pin));
+}
+
+inline void delay(unsigned long) {}
+
+inline unsigned long millis() { return 0; }
 
 // ─── Tipos Arduino usados en headers ─────────────────────────────────────────
 using byte = uint8_t;
