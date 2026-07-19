@@ -142,9 +142,10 @@
   - **Hecho (2026-07-19):** `OtaEligibility.h` + `test_ota_eligibility` — 19 native tests PASSED. Sin wire a HB/`main.cpp` aún.
   - **Detenerse si:** se inventa idle para PRECHECK; se usa string de estado; se toca Modbus/021/026
 
-- [ ] **T041** — [P] Tests backend: idle fresco → trigger; activo/viejo/desconocido → `gate_skipped`
+- [x] **T041** — [P] Tests backend: idle fresco → trigger; activo/viejo/desconocido → `gate_skipped`
   - **Gate:** T040
   - **Nota:** T041 permanece como tests backend del gate; **no** se renombra. T040a es subtarea edge/native paralela bajo el mismo slice.
+  - **Hecho (2026-07-19):** `test/unit/ota-eligibility-gate.spec.ts` — RED verified pre-T042: 2 PASS / 3 expected gate failures (active, unknown, stale); deterministic 90 s boundary. Sin módulo productivo de gate; enforce/persistencia/tenant = T042.
   - **Detenerse si:** gate usa solo `sensorMode` como idle
 
 - [ ] **T042** — Backend: enforce gate antes de publish trigger + tenant isolation
