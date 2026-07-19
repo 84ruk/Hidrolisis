@@ -164,8 +164,9 @@
   - **Hecho (2026-07-19):** gate pre-Update.begin; OtaEligibility::derive; skipped+detail; pio run -e dev SUCCESS; T040a/T043 native PASS
   - **Detenerse si:** sensorMode se documenta como gate de movimiento
 
-- [ ] **T045** — Post-update: limpiar intención de agitación; prohibir auto-resume (contrato + test)
+- [x] **T045** — Post-update: limpiar intención de agitación; prohibir auto-resume (contrato + test)
   - **Gate:** T044
+  - **Hecho (2026-07-19):** post-update no-auto-resume contract; 2/2 post-update boot PASS; 2/2 actuator safe-begin PASS
   - **Detenerse si:** se reanuda setpoint no-cero tras OTA automáticamente
 
 ---
