@@ -154,8 +154,9 @@
   - **Hecho (2026-07-19):** 95 PASS; T041 gate 5/5 PASS; Prisma validate PASS; snapshot fail-closed, tenant isolation y zero-MQTT gate skip
   - **Detenerse si:** ADMIN cross-tenant puede deploy
 
-- [ ] **T043** — [P] Tests firmware: revalidación local → `GATE_SKIPPED` sin flash
+- [x] **T043** — [P] Tests firmware: revalidación local → `GATE_SKIPPED` sin flash
   - **Gate:** T040 (y preferible T040a para reutilizar la función pura)
+  - **Hecho (2026-07-19):** 11 native PASS; pre-Update.begin contract; TOCTOU idle→active skips with zero begin calls
   - **Detenerse si:** skip no es fail-closed
 
 - [ ] **T044** — Firmware: revalidar gates; `sensorMode` bloqueo adicional opcional
