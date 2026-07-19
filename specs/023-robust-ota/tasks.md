@@ -203,24 +203,30 @@
 
 ## Phase 5 — Canary, ACL, idempotencia, recovery (impl)
 
-- [ ] **T050** — Autorizar slice rollout/recovery
-  - **Gate:** T026 o T034 según dependencia acordada; OK humano
-  - **Detenerse si:** rollout incluye cambios UI cosméticos no pedidos
+- [x] **T050** — Autorizar slice rollout/recovery (precheck + definición Phase 5)
+  - **Gate:** Phase 4/4b cerrada (`68b8e1d`); OK humano sobre `PHASE5_ROLLOUT_RECOVERY_DECISION.md`
+  - **Hecho (2026-07-19):** artefacto T050 aprobado con fixes: cohorte congelada + W1 determinista; contabilidad + `BLOCKED`; exclusión mutua DB; pause semántica; recovery `versionInt`>floor + evidencia de desbloqueo. **T051 autorizado.** Sin despliegue masivo.
+  - **Detenerse si:** rollout incluye UI cosméticos; se autoriza flota completa sin canary; o se toca 021/026 en el precheck
 
-- [ ] **T051** — [P] Tests ACL MQTT OTA + idempotencia redeploy/`updateId`
-  - **Gate:** T050
-  - **Detenerse si:** se debilitan ACL existentes
+- [x] **T051** — [P] Modelo rollout + exclusión mutua DB + tests (+ audit control plane)
+  - **Gate:** T050 `[x]` · **autorizado** · OK humano fixes + audit
+  - **Contrato:** `PHASE5_ROLLOUT_RECOVERY_DECISION.md` §6; precheck `T051_ROLLOUT_PRECHECK.md`
+  - **Hecho (2026-07-19):** `OtaRollout`/`Membership` + unique parcial RUNNING/tenant; FSM + unblock; create tx tenant+isAllowed; e2e concurrent PASS; audit durable create/start/pause/resume/promote/cancel/unblock (`rolloutId`+`tenantId`+actor; `reason` en unblock); **cero** MQTT fan-out. Wire deploy←membership = T052.
+  - **Detenerse si:** se debilitan ACL; exclusión solo en API; triggers masivos; audit con secretos
 
 - [ ] **T052** — Canary + pause/resume + audit (`updateId`, version, device, tenant, reason)
   - **Gate:** T051
-  - **Detenerse si:** audit contiene token de download o secretos
+  - **Contrato:** lista congelada + W1 fórmula §2; pause §3.1; `BLOCKED` §2.4; audit §5
+  - **Detenerse si:** audit contiene token de download o secretos; auto-promote a W2 sin OK humano; o auto-retry de `GATE_SKIPPED`
 
-- [ ] **T053** — Runbook recovery: `timed_out` / `rolled_back` / stuck; procedimiento factory **referenciado** no implementado aquí
+- [ ] **T053** — Runbook recovery: `TIMED_OUT` / `ROLLED_BACK` / `FAILED` / `GATE_SKIPPED` / stuck; evidencia de desbloqueo `BLOCKED`; factory **referenciado** (T015)
   - **Gate:** T052
-  - **Detenerse si:** recovery exige Secure Boot burn en este slice
+  - **Contrato:** §4 del artefacto T050 — `versionInt` > floor; sin downgrade remoto
+  - **Detenerse si:** recovery exige Secure Boot burn o downgrade remoto
 
-- [ ] **T054** — Regresión explícita: 021 command path; no diffs Modbus/B-06/021
-  - **Gate:** T052
+- [ ] **T054** — Regresión explícita: 021 command path; no diffs Modbus/B-06/021/026
+  - **Gate:** T052 (recomendado tras T053)
+  - **Contrato:** §7 del artefacto T050 — solo tests/verificación
   - **Detenerse si:** cualquier cambio a 021 o handlers STOP heater/pump
 
 ---
@@ -251,7 +257,7 @@ T001–T003 (023-A)
          │    ├─ T047 (Device.status reconcile / no sticky UPDATING)
          │    ├─ T048 (piloto sensorless AllowCommissioningWhenOtherwiseIdle)
          │    └─ T049 (pumpMqtt mid-OTA + OtaSessionGate / TOCTOU)
-         └─ T050–T054 (rollout)
+         └─ T050 (PHASE5_ROLLOUT_RECOVERY_DECISION) → T051–T054
               └─ T060–T061
 ```
 

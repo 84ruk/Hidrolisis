@@ -1,4 +1,4 @@
-import { IsInt, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Matches, Max, Min, IsArray, ArrayMinSize, MinLength } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 /**
@@ -40,4 +40,41 @@ export class UploadFirmwareDto {
  */
 export class DeployFirmwareDto {
   // Actualmente sin campos requeridos; se extiende en versiones futuras.
+}
+
+/** T051 — crear rollout canary (DRAFT); sin triggers MQTT. */
+export class CreateOtaRolloutDto {
+  /** Obligatorio — nunca omitir / null (SUPERADMIN elige tenant). */
+  @IsString()
+  @MinLength(1)
+  tenantId!: string;
+
+  @IsString()
+  @MinLength(1)
+  firmwareId!: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsString({ each: true })
+  targetDeviceIds!: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  w0DeviceIds?: string[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^(canary|stable)$/)
+  channel?: string;
+}
+
+export class UnblockOtaRolloutDto {
+  @IsString()
+  @Matches(/^(PAUSED|RUNNING)$/)
+  target!: 'PAUSED' | 'RUNNING';
+
+  @IsString()
+  @MinLength(1)
+  reason!: string;
 }

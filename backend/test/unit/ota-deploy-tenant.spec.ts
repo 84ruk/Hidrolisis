@@ -6,6 +6,7 @@ import { NotFoundException } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { OtaController } from '../../src/ota/ota.controller';
 import { OtaService } from '../../src/ota/ota.service';
+import { OtaRolloutService } from '../../src/ota/ota-rollout.service';
 import { AuditService } from '../../src/audit/audit.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import type { UserResponse } from '../../src/users/users.service';
@@ -13,6 +14,7 @@ import type { UserResponse } from '../../src/users/users.service';
 describe('OtaController.deploy tenant isolation (T042)', () => {
   let controller: OtaController;
   const mockOta = { deploy: jest.fn() };
+  const mockRollouts = {};
   const mockAudit = { log: jest.fn() };
   const mockPrisma = {
     device: { findUnique: jest.fn() },
@@ -24,6 +26,7 @@ describe('OtaController.deploy tenant isolation (T042)', () => {
       controllers: [OtaController],
       providers: [
         { provide: OtaService, useValue: mockOta },
+        { provide: OtaRolloutService, useValue: mockRollouts },
         { provide: AuditService, useValue: mockAudit },
         { provide: PrismaService, useValue: mockPrisma },
       ],
