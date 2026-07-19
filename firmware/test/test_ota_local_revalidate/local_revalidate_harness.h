@@ -42,10 +42,13 @@ struct FakeStatusSink {
  * Punto exacto “inmediatamente antes de Update.begin”.
  * Idle → fake begin() una vez. Otro valor → no begin; status "skipped" + razón primaria.
  */
-inline void runPreUpdateBeginRevalidate(const OtaEligibility::Inputs& inputs,
-                                        FakeUpdater& updater,
-                                        FakeStatusSink& sink) {
-  const OtaEligibility::Result result = OtaEligibility::derive(inputs);
+inline void runPreUpdateBeginRevalidate(
+    const OtaEligibility::Inputs& inputs,
+    FakeUpdater& updater,
+    FakeStatusSink& sink,
+    OtaEligibility::CommissioningPolicy policy =
+        OtaEligibility::CommissioningPolicy::BlockCommissioning) {
+  const OtaEligibility::Result result = OtaEligibility::derive(inputs, policy);
 
   if (result.value == OtaEligibility::Value::Idle) {
     updater.begin();

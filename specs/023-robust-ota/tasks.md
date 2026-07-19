@@ -181,6 +181,12 @@
   - **Hecho (2026-07-19):** ciclo `OtaService` ↔ coordinator eliminado; tests cola/coordinator/watchdog; e2e T026 vía watchdog
   - **Detenerse si:** se introduce `forwardRef`; transacciones independientes entre deployment y device; o se “arregla” sticky solo con SQL manual
 
+- [x] **T048** — Firmware: perfil OTA piloto sensorless (`AllowCommissioningWhenOtherwiseIdle`)
+  - **Gate:** T044, T046; OK humano
+  - **Regla:** Normal = commissioning bloquea OTA. Piloto firmado (`lab_ota_sensorless` + `PILOT_SENSORLESS_OTA=1`) = commissioning puede ser `idle` solo si FSM IDLE/COMPLETE, heater OFF, pump inactiva, runtime listo. Fail-closed si proceso/salida/fuente nula/estado desconocido. Excepción **solo** compile-time (no MQTT/backend/NVS).
+  - **Hecho (2026-07-19):** `CommissioningPolicy` en derive; `deriveFromSources` compartido HB+gate; env PlatformIO `lab_ota_sensorless`; contrato §6 actualizado; tests native T048
+  - **Detenerse si:** se oculta commissioning poniendo `false`; se habilita en `dev`/`prod`/`lab_ota_signed`; o se configura por MQTT/NVS
+
 ---
 
 ## Phase 5 — Canary, ACL, idempotencia, recovery (impl)
@@ -230,7 +236,8 @@ T001–T003 (023-A)
          │    ├─ T040a (pure derive + native tests)
          │    ├─ T041–T042 (backend gate tests + enforce)
          │    ├─ T043–T046 (edge revalidate + eligibility HB)
-         │    └─ T047 (Device.status reconcile / no sticky UPDATING)
+         │    ├─ T047 (Device.status reconcile / no sticky UPDATING)
+         │    └─ T048 (piloto sensorless AllowCommissioningWhenOtherwiseIdle)
          └─ T050–T054 (rollout)
               └─ T060–T061
 ```

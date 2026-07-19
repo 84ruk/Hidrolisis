@@ -542,10 +542,9 @@ void loop() {
     if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
         lastHeartbeatMs = now;
         if (mqtt.connected()) {
-            // T046: elegibilidad OTA en HB (receivedAt lo asigna el backend).
-            const OtaEligibility::Inputs otaIn =
-                OtaEligibility::collectInputs(&fsm, &heater, &pump, true);
-            const OtaEligibility::Result otaRes = OtaEligibility::derive(otaIn);
+            // T046/T048: misma política compile-time que el gate local T044.
+            const OtaEligibility::Result otaRes =
+                OtaEligibility::deriveFromSources(&fsm, &heater, &pump, true);
             const char* eligibility = OtaEligibility::valueWire(otaRes.value);
             const char* reasons[OtaEligibility::kMaxReasons] = {};
             for (uint8_t i = 0; i < otaRes.reasonCount; ++i) {

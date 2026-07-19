@@ -14,6 +14,15 @@
   #endif
 #endif
 
+#if defined(PILOT_SENSORLESS_OTA) && (PILOT_SENSORLESS_OTA != 0)
+  #if defined(BUILD_ENV_DEV) || defined(BUILD_ENV_PROD)
+    #error "PILOT_SENSORLESS_OTA must not be combined with BUILD_ENV_DEV or BUILD_ENV_PROD (lab_ota_sensorless only)"
+  #endif
+  #if !defined(OTA_LAB_SIGNED) || !defined(BUILD_ENV_LAB)
+    #error "PILOT_SENSORLESS_OTA requires OTA_LAB_SIGNED=1 and BUILD_ENV_LAB=1"
+  #endif
+#endif
+
 #if defined(OTA_LAB_SIGNED)
   #if defined(BUILD_ENV_PROD)
     #error "OTA_LAB_SIGNED must not be combined with BUILD_ENV_PROD (lab-only)"

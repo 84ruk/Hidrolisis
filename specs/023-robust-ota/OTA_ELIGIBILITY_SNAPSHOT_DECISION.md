@@ -114,13 +114,16 @@ Señales de entrada (solo lectura):
 | `PRECHECK` | `active` | `["edge_state_active"]` |
 | `PREHEAT`, `STABILIZE`, `REACTION`, `INACTIVATION` | `active` | `["edge_state_active"]` |
 | Heater ON o pump activa, sin importar FSM | `active` | `["edge_state_active"]` |
-| Commissioning | `active` | `["commissioning_active"]` — y **ambas** razones si también hay proceso/salida activa (`commissioning_active` + `edge_state_active`) |
+| Commissioning + política **BlockCommissioning** (default: `dev` / `prod` / `lab_ota_signed`) | `active` | `["commissioning_active"]` — y **ambas** razones si también hay proceso/salida activa |
+| Commissioning + **AllowCommissioningWhenOtherwiseIdle** (solo `lab_ota_sensorless` / `PILOT_SENSORLESS_OTA=1`) y FSM ∈ {IDLE, COMPLETE}, heater OFF, pump inactiva, runtime listo | `idle` | `[]` — `commissioning` sigue **true** (no se oculta) |
+| Commissioning + Allow…Idle + PREHEAT / heater ON / pump activa / runtime inválido / estado desconocido | nunca `idle` | fail-closed (`active`+razones o `unknown`) |
 
 ### Notas normativas de la matriz
 
-- **`COMPLETE`** se considera elegible **solo** cuando heater OFF, pump inactiva y sin commissioning. Si alguna señal no coincide, gana `active` (y razones correspondientes).
+- **`COMPLETE`** se considera elegible **solo** cuando heater OFF, pump inactiva y (sin commissioning **o** política Allow…Idle). Si alguna señal no coincide, gana `active` (y razones correspondientes).
 - **`PRECHECK` no es idle**: la receta ya fue iniciada (`ReactorFSM::begin` → `PRECHECK`) aunque aún no haya salida energizada.
 - No existen `ERROR` / `FAULT` en el enum actual; un valor fuera del conjunto conocido → `unknown` + `edge_state_unknown`.
+- **T048:** la excepción piloto **MUST NOT** configurarse por MQTT, backend ni NVS. Solo compile-time (`PILOT_SENSORLESS_OTA`). Heartbeat (T046) y gate local (T044) MUST usar la misma política vía `deriveFromSources`.
 
 ### Precedencia determinista
 
@@ -129,15 +132,18 @@ Evaluar en este orden (primera condición aplicable gana la clasificación base;
 ```text
 1) Runtime no inicializado / señal no legible / ReactorState desconocido
      → unknown + edge_state_unknown
-2) Commissioning
+2) Commissioning + BlockCommissioning
      → active + commissioning_active
-     (+ edge_state_active si heater ON, pump activa, o FSM ∈ {PRECHECK, PREHEAT, STABILIZE, REACTION, INACTIVATION})
+     (+ edge_state_active si heater ON, pump activa, o FSM proceso)
+2b) Commissioning + AllowCommissioningWhenOtherwiseIdle + proceso/salida activa
+     → active + commissioning_active + edge_state_active
+2c) Commissioning + Allow…Idle + otherwise idle → continuar (no early-return)
 3) Heater ON o pump activa
      → active + edge_state_active
 4) FSM ∈ {PRECHECK, PREHEAT, STABILIZE, REACTION, INACTIVATION}
      → active + edge_state_active
-5) FSM ∈ {IDLE, COMPLETE} ∧ heater OFF ∧ pump inactiva ∧ ¬commissioning
-     → idle + []
+5) FSM ∈ {IDLE, COMPLETE} ∧ heater OFF ∧ pump inactiva
+     → idle + []   (incluye commissioning bajo Allow…Idle)
 ```
 
 Tras clasificar:
@@ -176,5 +182,6 @@ Al conectar el **primer** path no-cero de 026, la integración al proveedor de e
 | **T040a** | Función pura de derivación + tests native (matriz §6). |
 | **T041** | Tests backend del gate (sin renombrar; independiente de T040a). |
 | **T042+** | Enforce backend / edge / post-update. |
+| **T048** | Política piloto sensorless (`AllowCommissioningWhenOtherwiseIdle`) — solo `lab_ota_sensorless`. |
 
 T040 **requiere** este documento (incl. matriz T040.2) como gate de decisión.

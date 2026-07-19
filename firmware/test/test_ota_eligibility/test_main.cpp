@@ -218,6 +218,84 @@ void test_reason_wire_literals() {
           OtaEligibility::ReasonCode::CommissioningActive));
 }
 
+// ─── T048: AllowCommissioningWhenOtherwiseIdle ─────────────────────────────
+
+static OtaEligibility::Inputs commissioningOtherwiseIdle() {
+  OtaEligibility::Inputs in;
+  in.runtimeReady = true;
+  in.state = ReactorState::IDLE;
+  in.heaterOn = false;
+  in.pumpActive = false;
+  in.commissioning = true;
+  return in;
+}
+
+void test_t048_normal_commissioning_idle_still_active() {
+  const auto in = commissioningOtherwiseIdle();
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::BlockCommissioning);
+  assertSingleReason(r, OtaEligibility::Value::Active,
+                     OtaEligibility::ReasonCode::CommissioningActive);
+}
+
+void test_t048_pilot_commissioning_idle_is_idle() {
+  const auto in = commissioningOtherwiseIdle();
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertIdle(r);
+  TEST_ASSERT_TRUE(in.commissioning);  // señal no se oculta
+}
+
+void test_t048_pilot_commissioning_complete_is_idle() {
+  auto in = commissioningOtherwiseIdle();
+  in.state = ReactorState::COMPLETE;
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertIdle(r);
+}
+
+void test_t048_pilot_commissioning_preheat_never_idle() {
+  auto in = commissioningOtherwiseIdle();
+  in.state = ReactorState::PREHEAT;
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertBothReasons(r);
+}
+
+void test_t048_pilot_commissioning_heater_never_idle() {
+  auto in = commissioningOtherwiseIdle();
+  in.heaterOn = true;
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertBothReasons(r);
+}
+
+void test_t048_pilot_commissioning_pump_never_idle() {
+  auto in = commissioningOtherwiseIdle();
+  in.pumpActive = true;
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertBothReasons(r);
+}
+
+void test_t048_pilot_runtime_invalid_never_idle() {
+  auto in = commissioningOtherwiseIdle();
+  in.runtimeReady = false;
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertSingleReason(r, OtaEligibility::Value::Unknown,
+                     OtaEligibility::ReasonCode::EdgeStateUnknown);
+}
+
+void test_t048_pilot_unknown_state_never_idle() {
+  auto in = commissioningOtherwiseIdle();
+  in.state = static_cast<ReactorState>(255);
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertSingleReason(r, OtaEligibility::Value::Unknown,
+                     OtaEligibility::ReasonCode::EdgeStateUnknown);
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -241,5 +319,13 @@ int main(int argc, char** argv) {
   RUN_TEST(test_commissioning_plus_heater_both_reasons);
   RUN_TEST(test_commissioning_plus_reaction_both_reasons);
   RUN_TEST(test_reason_wire_literals);
+  RUN_TEST(test_t048_normal_commissioning_idle_still_active);
+  RUN_TEST(test_t048_pilot_commissioning_idle_is_idle);
+  RUN_TEST(test_t048_pilot_commissioning_complete_is_idle);
+  RUN_TEST(test_t048_pilot_commissioning_preheat_never_idle);
+  RUN_TEST(test_t048_pilot_commissioning_heater_never_idle);
+  RUN_TEST(test_t048_pilot_commissioning_pump_never_idle);
+  RUN_TEST(test_t048_pilot_runtime_invalid_never_idle);
+  RUN_TEST(test_t048_pilot_unknown_state_never_idle);
   return UNITY_END();
 }

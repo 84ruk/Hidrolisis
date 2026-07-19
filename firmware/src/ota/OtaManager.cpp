@@ -41,9 +41,9 @@ void OtaManager::setEligibilitySources(ReactorFSM* fsm,
 }
 
 bool OtaManager::passEligibilityGateOrSkip(const char* updateId) {
-    const OtaEligibility::Inputs inputs =
-        OtaEligibility::collectInputs(_fsm, _heater, _pump, _runtimeReady);
-    const OtaEligibility::Result result = OtaEligibility::derive(inputs);
+    // T044/T048: misma política compile-time que el heartbeat (deriveFromSources).
+    const OtaEligibility::Result result = OtaEligibility::deriveFromSources(
+        _fsm, _heater, _pump, _runtimeReady);
     if (result.value == OtaEligibility::Value::Idle) {
         return true;
     }

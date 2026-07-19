@@ -118,6 +118,49 @@ void test_commissioning_plus_process_primary_is_commissioning_active() {
   assertSkipped("commissioning_active");
 }
 
+void test_t048_pilot_commissioning_idle_allows_begin() {
+  resetHarness();
+  OtaEligibility::Inputs in = cleanIdle();
+  in.commissioning = true;
+  runPreUpdateBeginRevalidate(
+      in, g_updater, g_sink,
+      OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertAllowOnce();
+}
+
+void test_t048_pilot_commissioning_preheat_skips() {
+  resetHarness();
+  OtaEligibility::Inputs in = cleanIdle();
+  in.commissioning = true;
+  in.state = ReactorState::PREHEAT;
+  runPreUpdateBeginRevalidate(
+      in, g_updater, g_sink,
+      OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertSkipped("commissioning_active");
+}
+
+void test_t048_pilot_commissioning_heater_skips() {
+  resetHarness();
+  OtaEligibility::Inputs in = cleanIdle();
+  in.commissioning = true;
+  in.heaterOn = true;
+  runPreUpdateBeginRevalidate(
+      in, g_updater, g_sink,
+      OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertSkipped("commissioning_active");
+}
+
+void test_t048_pilot_runtime_not_ready_skips() {
+  resetHarness();
+  OtaEligibility::Inputs in = cleanIdle();
+  in.commissioning = true;
+  in.runtimeReady = false;
+  runPreUpdateBeginRevalidate(
+      in, g_updater, g_sink,
+      OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle);
+  assertSkipped("edge_state_unknown");
+}
+
 void test_toctou_idle_context_but_pre_begin_inputs_active() {
   // (a) instante inicial idle demostrado por derive; (b) pre-begin ya active.
   resetHarness();
@@ -157,6 +200,10 @@ int main(int argc, char** argv) {
   RUN_TEST(test_invalid_enum_skips_edge_state_unknown);
   RUN_TEST(test_commissioning_idle_skips_commissioning_active);
   RUN_TEST(test_commissioning_plus_process_primary_is_commissioning_active);
+  RUN_TEST(test_t048_pilot_commissioning_idle_allows_begin);
+  RUN_TEST(test_t048_pilot_commissioning_preheat_skips);
+  RUN_TEST(test_t048_pilot_commissioning_heater_skips);
+  RUN_TEST(test_t048_pilot_runtime_not_ready_skips);
   RUN_TEST(test_toctou_idle_context_but_pre_begin_inputs_active);
   return UNITY_END();
 }

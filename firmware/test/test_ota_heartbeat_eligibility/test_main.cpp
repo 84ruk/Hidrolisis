@@ -110,7 +110,7 @@ void test_commissioning_primary_reason() {
 
   const auto in =
       OtaEligibility::collectInputs(&fsm, &heater, &pump, true);
-  const auto r = OtaEligibility::derive(in);
+  const auto r = OtaEligibility::derive(in);  // default BlockCommissioning
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OtaEligibility::Value::Active),
                           static_cast<uint8_t>(r.value));
   TEST_ASSERT_TRUE(r.reasonCount >= 1);
@@ -124,6 +124,60 @@ void test_commissioning_primary_reason() {
   // Primera razón en el array JSON
   TEST_ASSERT_TRUE(payloadHas(
       buf, "\"otaEligibilityReasons\":[\"commissioning_active\""));
+}
+
+void test_t048_pilot_commissioning_idle_hb_matches_revalidate() {
+  // HB path (serialize) y gate path (derive) deben coincidir bajo Allow…
+  Heater heater(static_cast<uint8_t>(HEATER_PIN));
+  DosingPump pump(static_cast<uint8_t>(PUMP_STEP_PIN));
+  ReactorFSM fsm(heater, pump);
+  fsm.setSensorMode(SensorMode::Commissioning);
+  heater.begin();
+  pump.begin();
+
+  const auto in =
+      OtaEligibility::collectInputs(&fsm, &heater, &pump, true);
+  TEST_ASSERT_TRUE(in.commissioning);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ReactorState::IDLE),
+                        static_cast<int>(in.state));
+
+  const auto policy =
+      OtaEligibility::CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle;
+  const auto rHb = OtaEligibility::derive(in, policy);
+  const auto rGate = OtaEligibility::derive(in, policy);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(rHb.value),
+                          static_cast<uint8_t>(rGate.value));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OtaEligibility::Value::Idle),
+                          static_cast<uint8_t>(rHb.value));
+  TEST_ASSERT_EQUAL_UINT8(0, rHb.reasonCount);
+
+  char buf[OtaEligibility::kHeartbeatJsonCapacity];
+  size_t len = 0;
+  fillFromResult(rHb, buf, sizeof(buf), &len);
+  TEST_ASSERT_TRUE(payloadHas(buf, "\"otaEligibility\":\"idle\""));
+  TEST_ASSERT_TRUE(payloadHas(buf, "\"otaEligibilityReasons\":[]"));
+}
+
+void test_t048_normal_commissioning_idle_hb_active() {
+  Heater heater(static_cast<uint8_t>(HEATER_PIN));
+  DosingPump pump(static_cast<uint8_t>(PUMP_STEP_PIN));
+  ReactorFSM fsm(heater, pump);
+  fsm.setSensorMode(SensorMode::Commissioning);
+  heater.begin();
+  pump.begin();
+
+  const auto in =
+      OtaEligibility::collectInputs(&fsm, &heater, &pump, true);
+  const auto r = OtaEligibility::derive(
+      in, OtaEligibility::CommissioningPolicy::BlockCommissioning);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OtaEligibility::Value::Active),
+                          static_cast<uint8_t>(r.value));
+
+  char buf[OtaEligibility::kHeartbeatJsonCapacity];
+  size_t len = 0;
+  fillFromResult(r, buf, sizeof(buf), &len);
+  TEST_ASSERT_TRUE(payloadHas(buf, "\"otaEligibility\":\"active\""));
+  TEST_ASSERT_TRUE(payloadHas(buf, "commissioning_active"));
 }
 
 void test_null_sources_fail_closed_unknown() {
@@ -202,6 +256,8 @@ int main(int argc, char** argv) {
   RUN_TEST(test_idle_serializes_empty_reasons);
   RUN_TEST(test_active_serializes_stable_reason);
   RUN_TEST(test_commissioning_primary_reason);
+  RUN_TEST(test_t048_pilot_commissioning_idle_hb_matches_revalidate);
+  RUN_TEST(test_t048_normal_commissioning_idle_hb_active);
   RUN_TEST(test_null_sources_fail_closed_unknown);
   RUN_TEST(test_runtime_not_ready_fail_closed_unknown);
   RUN_TEST(test_max_payload_fits_without_truncation);

@@ -1,7 +1,8 @@
 /**
- * Señales de elegibilidad OTA (023 T046).
+ * Señales de elegibilidad OTA (023 T046 / T048).
  * Collector compartido heartbeat + OtaManager — sin heap ni std::function.
  * La matriz permanece solo en OtaEligibility::derive.
+ * Política de commissioning: compile-time (PILOT_SENSORLESS_OTA), no MQTT/NVS.
  */
 #pragma once
 
@@ -29,8 +30,21 @@ inline const char* valueWire(Value v) {
 }
 
 /**
+ * Política efectiva del build (T048).
+ * Solo lab_ota_sensorless define PILOT_SENSORLESS_OTA=1.
+ */
+inline CommissioningPolicy compileTimeCommissioningPolicy() {
+#if defined(PILOT_SENSORLESS_OTA) && (PILOT_SENSORLESS_OTA != 0)
+  return CommissioningPolicy::AllowCommissioningWhenOtherwiseIdle;
+#else
+  return CommissioningPolicy::BlockCommissioning;
+#endif
+}
+
+/**
  * Fuentes null o runtimeReady=false → Inputs con runtimeReady=false
  * (derive → unknown + edge_state_unknown). Nunca fuerza idle.
+ * commissioning se reporta tal cual (no se oculta).
  */
 inline Inputs collectInputs(ReactorFSM* fsm,
                             Heater* heater,
@@ -47,6 +61,17 @@ inline Inputs collectInputs(ReactorFSM* fsm,
   in.pumpActive = pump->isActive();
   in.commissioning = (fsm->sensorMode() == SensorMode::Commissioning);
   return in;
+}
+
+/**
+ * Collector + política del build — mismo resultado para HB (T046) y gate (T044).
+ */
+inline Result deriveFromSources(ReactorFSM* fsm,
+                                Heater* heater,
+                                DosingPump* pump,
+                                bool runtimeReady) {
+  return derive(collectInputs(fsm, heater, pump, runtimeReady),
+                compileTimeCommissioningPolicy());
 }
 
 /** Capacidad recomendada para serialize heartbeat + elegibilidad (T046). */
