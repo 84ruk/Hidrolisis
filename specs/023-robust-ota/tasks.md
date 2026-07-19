@@ -36,10 +36,10 @@
   - **Artefacto:** ADR-B1 §3 + `vectors/GOLDEN_ECDSA_P256_V1.md` (campos incl. `artifactRef`; orden fijo `name=value\n`)
   - **Detenerse si:** el material firmado omite campos obligatorios ADR-B1 §3.1
 
-- [x] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
+- [ ] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
   - **Gate:** T003 OK
-  - **Nota:** ADR-B1 propone 15 min manifest/token y 15 min confirm remota; **frescura no fijar** hasta medir cadencia (heartbeat FW actual 30 s)
-  - **Hecho (parcial T025):** confirmación remota → `timed_out` = **15 min** (`OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES`, ADR-B1 §7). Frescura idle y TTL token (hoy default 60) **siguen abiertos**.
+  - **Nota:** ADR-B1 propone 15 min manifest/token y 15 min confirm remota; **frescura de elegibilidad** documentada en T014 (**≤ 90 s** sobre `receivedAt`) — ver `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md`. T012 **sigue abierta**: TTL token (default 60) aún afinable vs ventana manifest; este ítem no se cierra solo por la nota de frescura.
+  - **Hecho (parcial T025):** confirmación remota → `timed_out` = **15 min** (`OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES`, ADR-B1 §7).
   - **Detenerse si:** se copian números “de ejemplo” sin justificación; o se usa hora del ESP32 para frescura backend; o `timed_out` se interpreta como rollback garantizado; o HTTP 60 s se trata como techo total de descarga
 
 - [x] **T013** — Definir anclaje inmutable de raíz y rotación (cadena de confianza; NVS solo secundario verificado)
@@ -47,12 +47,14 @@
   - **Artefacto:** ADR-B1 §8 — raíz embebida = fase intermedia (no adversario físico); Secure Boot = requisito industrial separado
   - **Detenerse si:** rotación requiere reflash masivo sin plan recovery; o NVS se trata como raíz equivalente
 
-- [ ] **T014** — Definir fuente autoritativa del snapshot edge “idle” (estado local idle/active/unknown)
+- [x] **T014** — Definir fuente autoritativa del snapshot edge “idle” (estado local idle/active/unknown)
   - **Gate:** T003 OK; coordinación explícita con dueños de telemetría/026 **sin** implementar Modbus aquí
+  - **Hecho:** `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md` — `otaEligibility` idle\|active\|unknown; edge = fuente; backend conserva/`receivedAt`; frescura ≤ 90 s; revalidación local antes de `Update.begin`; razones estables; solo lectura (no Modbus/021/órdenes).
   - **Detenerse si:** se propone `Device.agitatorIntentActive` sin diseño; o se usa `sensorMode` como gate de movimiento; o el edge “autoriza frescura” con su RTC
 
-- [ ] **T015** — [P] Documentar recovery downgrade policy (o confirmar prohibición permanente)
+- [x] **T015** — [P] Documentar recovery downgrade policy (o confirmar prohibición permanente)
   - **Gate:** T003 OK; cadena de confianza T013
+  - **Hecho:** `OTA_RECOVERY_VERSION_POLICY.md` — OTA remota (incl. recovery) solo `versionInt` estrictamente mayor al floor `ConfirmedOtaState`; sin borrar/reducir floor por red; corrección = imagen superior; excepción = USB/UART + bitácora + integridad + reconcile explícito; sin factory/Secure Boot aún.
   - **Detenerse si:** se permite downgrade en impl antes de cerrar esta decisión
 
 **Checkpoint 023-B**: decisiones documentadas; aún sin obligación de código.
@@ -122,7 +124,7 @@
 
 - [x] **T034** — E2E/contrato: deviceId mismatch; expiry; versionInt ≤ confirmed; lab key alignment
   - **Gate:** T032–T033
-  - **Hecho (lab 2026-07-19):** e2e firmado + alignment FILE/lab.h; ConfirmedOtaState floor ejercido (10002). deviceId/expiry unit+e2e previos. Downgrade recovery sigue fuera (T015).
+  - **Hecho (lab 2026-07-19):** e2e firmado + alignment FILE/lab.h; ConfirmedOtaState floor ejercido (10002). deviceId/expiry unit+e2e previos. Política anti-downgrade remota: T015 / `OTA_RECOVERY_VERSION_POLICY.md`.
   - **Detenerse si:** downgrade aceptado antes de T015
 ---
 

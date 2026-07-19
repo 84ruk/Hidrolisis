@@ -35,7 +35,7 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [x] CHK021 Firma: material `name=value\n` orden fijo; ECDSA P-256 SHA-256; DER hex minúscula; URL/token no firmados; host HTTPS allowlist
 - [x] CHK022 Raíz embebida = fase intermedia; NVS solo keyset secundario verificado; Secure Boot = adversario físico
 - [x] CHK023 Algoritmo/librería documentados en ADR-B1 (ECDSA P-256 / node:crypto / mbedTLS)
-- [x] CHK024 Recovery downgrade prohibido en 023-A (TBD 023-B / T015)
+- [x] CHK024 Recovery downgrade remoto prohibido (decisión/contrato T015; `OTA_RECOVERY_VERSION_POLICY.md`) — excepción solo USB/UART + reconcile explícito
 - [x] CHK025 Gate `time_valid` + ventana `issuedAt≤now<expiresAt`; sin hora → no flash
 - [x] CHK026 Healthcheck local (safe I/O, NVS, watchdog cycles) ≠ Wi‑Fi/MQTT; `timed_out` ≠ rollback
 - [x] CHK027 `ConfirmedOtaState` (versionInt compilado, updateId, imageSha256) + brownout recovery documentado
@@ -47,18 +47,18 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [x] CHK032d PENDING_VERIFY: health OK→markValid; FAIL→invalid+reboot (023-B1b)
 ## Anti-rollback y boot
 
-- [x] CHK030 Rechazo de versionInt no estrictamente superior (también recovery en 023-A)
+- [x] CHK030 Rechazo de versionInt no estrictamente superior (también recovery remoto; decisión/contrato T015)
 - [x] CHK031 OTA partition + rollback real exigidos
 - [x] CHK032 Healthcheck local antes de markBootValid; MUST NOT depender de MQTT/Wi‑Fi
 - [x] CHK033 Desconocido/fallo local → no markBootValid
 - [x] CHK035 Confirmación remota posterior/separada; `timed_out` = remoto no confirmado ≠ rollback garantizado
-- [ ] CHK034 Timeouts numéricos de confirmación remota / frescura fijados (023-B)
+- [x] CHK034 Timeouts (decisión/contrato): confirm remota 15 min (T025); frescura elegibilidad ≤ 90 s (T014); TTL token aún afinable — enforce de frescura en gate = T040–T045
 ## Gates operativos
 
-- [x] CHK040 Backend solo solicita si idle + fresco según `receivedAt` server-side (no hora ESP32)
-- [x] CHK041 Edge revalida estado local idle/active/unknown antes de flash
-- [x] CHK042 Activo/viejo(desconocido fresco)/desconocido → GATE_SKIPPED / gate_skipped
-- [x] CHK043 No crear `Device.agitatorIntentActive` en 023-A; fuente snapshot TBD
+- [x] CHK040 Decisión/contrato (T014): backend MUST solicitar solo si idle + fresco según `receivedAt` server-side (≤ 90 s; no hora ESP32) — enforce/impl pendiente T040–T045
+- [x] CHK041 Decisión/contrato (T014): edge MUST revalidar idle/active/unknown local antes de flash — enforce/impl pendiente T040–T045
+- [x] CHK042 Decisión/contrato (T014): activo / snapshot viejo / unknown → `GATE_SKIPPED` / `gate_skipped` — enforce/impl pendiente T040–T045
+- [x] CHK043 Decisión/contrato (T014): fuente = `otaEligibility` del edge; backend conserva `receivedAt`. Sin crear `Device.agitatorIntentActive` como escritura; razón `agitator_intent_active` solo lectura
 - [x] CHK044 sensorMode bloqueo adicional; nunca gate de movimiento
 - [x] CHK045 Update limpia intención; no auto-resume
 
@@ -83,8 +83,8 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [x] CHK070 Algoritmo de firma elegido y documentado (ECDSA P-256)
 - [x] CHK071 Librería de firma elegida (node:crypto + mbedTLS)
 - [x] CHK072 Serialización canónica congelada (líneas + artifactRef)
-- [ ] CHK073 Timeouts: propuestas 15/15; frescura pendiente de cadencia medida; HTTP = inactivity
-- [ ] CHK074 Fuente autoritativa idle edge congelada
+- [x] CHK073 Timeouts (decisión/contrato): confirm remota 15 min; frescura elegibilidad ≤ 90 s (T014); HTTP = inactivity; TTL token aún afinable — no implica gate implementado
+- [x] CHK074 Fuente autoritativa idle edge congelada (decisión/contrato T014) — `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md`; enforce pendiente T040–T045
 - [x] CHK075 Verify mbedTLS del vector golden en lab — `pio test -e native -f test_ota_manifest_verify` PASS
 - [x] CHK076 Prueba controlada rollback en ESP32-S3 no productivo
 - [x] CHK076a Protocolo B1c + env lab_ota_health_fail + telemetría slot/estado
