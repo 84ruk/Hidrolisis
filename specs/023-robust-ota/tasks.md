@@ -135,10 +135,11 @@
   - **Hecho (T040.2, 2026-07-19):** matriz FSM/señales + invalidación fail-closed de snapshot + precedencia congeladas en `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md`; commit documental de autorización.
   - **Detenerse si:** se implementa `agitatorIntentActive` sin decisión T014; o se edita lógica Modbus 026
 
-- [ ] **T040a** — Función pura de derivación edge (`otaEligibility`) + tests native
+- [x] **T040a** — Función pura de derivación edge (`otaEligibility`) + tests native
   - **Gate:** T040 (autorización del slice) + matriz T040.2 en `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md` §6
   - **Alcance:** solo firmware puro + `firmware/test/…` native; sin Prisma, NestJS, MQTT ACL, 021 ni 026
   - **Contrato:** enum `ReactorState` (nunca `reactorStateStr`); `idle` ⇒ `reasons []`; `active`/`unknown` ⇒ ≥1 razón; commissioning → `active` + `commissioning_active` (+ `edge_state_active` si proceso/salida activa); no emitir `agitator_intent_active` hasta path 026 real
+  - **Hecho (2026-07-19):** `OtaEligibility.h` + `test_ota_eligibility` — 19 native tests PASSED. Sin wire a HB/`main.cpp` aún.
   - **Detenerse si:** se inventa idle para PRECHECK; se usa string de estado; se toca Modbus/021/026
 
 - [ ] **T041** — [P] Tests backend: idle fresco → trigger; activo/viejo/desconocido → `gate_skipped`
