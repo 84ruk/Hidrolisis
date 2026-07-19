@@ -26,21 +26,24 @@
 
 ## Phase 1 — Decisiones técnicas (023-B)
 
-- [ ] **T010** — Elegir algoritmo y librería de firma (doc de decisión)
+- [x] **T010** — Elegir algoritmo y librería de firma (doc de decisión)
   - **Gate:** T003 OK
-  - **Artefacto:** ADR/nota en `specs/023-robust-ota/` (nombre TBD)
+  - **Artefacto:** `ADR-B1-crypto-boot-and-canonical-manifest.md` — ECDSA P-256 + SHA-256; Node `crypto` + mbedTLS; firma DER hex minúscula
   - **Detenerse si:** se elige sin threat-model review o sin path de rotación de claves; o se ancla “raíz” solo en NVS no verificada
 
-- [ ] **T011** — Definir serialización canónica del manifest
+- [x] **T011** — Definir serialización canónica del manifest
   - **Gate:** T010
-  - **Detenerse si:** el material firmado omite alguno de: schemaVersion, keyId, target, channel, version, versionInt, updateId, deviceId, sizeBytes, sha256, issuedAt, expiresAt
+  - **Artefacto:** ADR-B1 §3 + `vectors/GOLDEN_ECDSA_P256_V1.md` (campos incl. `artifactRef`; orden fijo `name=value\n`)
+  - **Detenerse si:** el material firmado omite campos obligatorios ADR-B1 §3.1
 
 - [ ] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
   - **Gate:** T003 OK
-  - **Detenerse si:** se copian números “de ejemplo” sin justificación; o se usa hora del ESP32 para frescura backend; o `timed_out` se interpreta como rollback garantizado
+  - **Nota:** ADR-B1 propone 15 min manifest/token y 15 min confirm remota; **frescura no fijar** hasta medir cadencia (heartbeat FW actual 30 s)
+  - **Detenerse si:** se copian números “de ejemplo” sin justificación; o se usa hora del ESP32 para frescura backend; o `timed_out` se interpreta como rollback garantizado; o HTTP 60 s se trata como techo total de descarga
 
-- [ ] **T013** — Definir anclaje inmutable de raíz y rotación (cadena de confianza; NVS solo secundario verificado)
+- [x] **T013** — Definir anclaje inmutable de raíz y rotación (cadena de confianza; NVS solo secundario verificado)
   - **Gate:** T010
+  - **Artefacto:** ADR-B1 §8 — raíz embebida = fase intermedia (no adversario físico); Secure Boot = requisito industrial separado
   - **Detenerse si:** rotación requiere reflash masivo sin plan recovery; o NVS se trata como raíz equivalente
 
 - [ ] **T014** — Definir fuente autoritativa del snapshot edge “idle” (estado local idle/active/unknown)

@@ -31,11 +31,16 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 
 ## Manifest firmado
 
-- [x] CHK020 Campos firmados obligatorios: schemaVersion, keyId, target, channel, version, versionInt, updateId, deviceId, sizeBytes, sha256, issuedAt, expiresAt (+ signature aparte)
-- [x] CHK021 Firma cubre campos vía serialización canónica (formato exacto TBD 023-B); URL/token no puede mutar artefacto/target/binding sin invalidar firma/hash
-- [x] CHK022 Raíz inmutable/protegida; NVS solo keyset secundario verificado por raíz (no equivalente a raíz)
-- [x] CHK023 Algoritmo/librería **no** inventados; diferidos a 023-B
-- [x] CHK024 Recovery downgrade prohibido en 023-A (TBD 023-B)
+- [x] CHK020 Campos firmados obligatorios ADR-B1: schemaVersion, keyId, target, channel, version, versionInt, updateId, deviceId, artifactRef, sizeBytes, sha256, issuedAt, expiresAt (+ signature aparte)
+- [x] CHK021 Firma: material `name=value\n` orden fijo; ECDSA P-256 SHA-256; DER hex minúscula; URL/token no firmados; host HTTPS allowlist
+- [x] CHK022 Raíz embebida = fase intermedia; NVS solo keyset secundario verificado; Secure Boot = adversario físico
+- [x] CHK023 Algoritmo/librería documentados en ADR-B1 (ECDSA P-256 / node:crypto / mbedTLS)
+- [x] CHK024 Recovery downgrade prohibido en 023-A (TBD 023-B / T015)
+- [x] CHK025 Gate `time_valid` + ventana `issuedAt≤now<expiresAt`; sin hora → no flash
+- [x] CHK026 Healthcheck local (safe I/O, NVS, watchdog cycles) ≠ Wi‑Fi/MQTT; `timed_out` ≠ rollback
+- [x] CHK027 `ConfirmedOtaState` (versionInt compilado, updateId, imageSha256) + brownout recovery documentado
+- [x] CHK028 Rollback: “habilitado en SDK usado; pendiente prueba S3 no productivo” (no “confirmado en campo”)
+- [ ] CHK029 Vector golden verificado en mbedTLS lab (Node OK en generación TEST-ONLY)
 ## Anti-rollback y boot
 
 - [x] CHK030 Rechazo de versionInt no estrictamente superior (también recovery en 023-A)
@@ -69,13 +74,15 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [ ] CHK063 Tests ACL, tenant, idempotencia
 - [x] CHK064 tasks.md incluye Gate y “Detenerse si” por tarea de impl
 
-## Decisiones diferidas (no marcar como hechas)
+## Decisiones diferidas (parcialmente cerradas en ADR-B1)
 
-- [ ] CHK070 Algoritmo de firma elegido y documentado
-- [ ] CHK071 Librería de firma elegida
-- [ ] CHK072 Serialización canónica congelada
-- [ ] CHK073 Timeouts (frescura, confirmación, token) congelados
+- [x] CHK070 Algoritmo de firma elegido y documentado (ECDSA P-256)
+- [x] CHK071 Librería de firma elegida (node:crypto + mbedTLS)
+- [x] CHK072 Serialización canónica congelada (líneas + artifactRef)
+- [ ] CHK073 Timeouts: propuestas 15/15; frescura pendiente de cadencia medida; HTTP = inactivity
 - [ ] CHK074 Fuente autoritativa idle edge congelada
+- [ ] CHK075 Verify mbedTLS del vector golden en lab
+- [ ] CHK076 Prueba controlada rollback en ESP32-S3 no productivo
 
 ## Criterio 023-A documental
 
