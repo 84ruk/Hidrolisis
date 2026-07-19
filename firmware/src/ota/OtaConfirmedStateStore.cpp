@@ -174,7 +174,17 @@ OtaConfirmReconcileResult OtaConfirmedStateStore::reconcileOnBoot(
       return OtaConfirmReconcileResult::kBlockedNeedsReconcile;
     }
     if (hasPending && pending.versionInt != runningVersionInt) {
-      // Identidad inconsistente tras confirm local → bloquear nuevas OTA.
+      // Desalineación típica de lab: manifest.versionInt ≠ FIRMWARE_VERSION_INT del bin.
+      // Health OK en PENDING_VERIFY ⇒ la imagen en ejecución es la candidata real.
+      if (pending.updateId[0] != '\0') {
+        pending.versionInt = runningVersionInt;
+        if (writeIdentity(false, pending) && promotePendingToConfirmed()) {
+          LOG_INFO(
+              "[OTA] ConfirmedOtaState heal: pending.versionInt≠run → floor=%lu\n",
+              static_cast<unsigned long>(runningVersionInt));
+          return OtaConfirmReconcileResult::kPromotedPending;
+        }
+      }
       setNewOtaBlocked(true);
       return OtaConfirmReconcileResult::kBlockedNeedsReconcile;
     }

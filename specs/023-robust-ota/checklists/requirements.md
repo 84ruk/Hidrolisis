@@ -72,7 +72,7 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 
 ## Aceptación / tests (impl futura)
 
-- [x] CHK060 Tests manifest/firma/hash/anti-rollback — parcial: golden + lab alignment + ConfirmedOtaState native; Phase 3 **no cerrada** hasta T031–T034 OK formal
+- [x] CHK060 Tests manifest/firma/hash/anti-rollback — lab DUT 2026-07-19: válida + inválida + ConfirmedOtaState floor; Phase 3 T031–T034 cerrados en tasks.md
 - [ ] CHK061 Tests gates backend y firmware
 - [x] CHK062 Tests confirmación / timeout / rollback — `ota-confirm.e2e-spec.ts` (T026) + unit máquina/watchdog; lab B1c PASS_ROLLBACK
 - [ ] CHK063 Tests ACL, tenant, idempotencia
