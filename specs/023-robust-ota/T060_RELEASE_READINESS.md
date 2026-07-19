@@ -11,7 +11,7 @@
 | Pregunta | Respuesta |
 |----------|-----------|
 | ¿Checklist `requirements.md` puede pasar a PASS con evidencia de impl/tests? | **SÍ** (ver §8) |
-| ¿023 autoriza piloto/producción solo por OTA OK? | **NO** — pendiente T061; este artefacto lo niega explícitamente |
+| ¿023 autoriza piloto/producción solo por OTA OK? | **NO** — `T061_LIMITS.md` / `AGENTS.md` |
 | ¿W1/W2 autorizados? | **NO** |
 | ¿PR a `main` listo sin gates adicionales? | **NO** — ver criterios §6 |
 | ¿Migración productiva lista? | **NO** — ver §6.2 |
@@ -166,5 +166,5 @@ Tras este artefacto, `checklists/requirements.md` marca ítems de impl pendiente
 
 ## 9. Siguiente
 
-- **T061** — Nota AGENTS/spec: 023 no autoriza piloto/producción solo por OTA OK.  
+- **T061** — `AGENTS.md` / `T061_LIMITS.md`: 023 ≠ piloto/producción.
 - W1/W2: solo con OK humano nuevo + flag controlado + aislamiento de potencia.
