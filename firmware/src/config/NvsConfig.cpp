@@ -70,42 +70,65 @@ static RuntimeConfig readFromNamespace(const char* ns) {
 // Implementación pública
 // ──────────────────────────────────────────────────────────────────────────────
 
-RuntimeConfig NvsConfig::load() {
-    // Al boot: detectar escritura incompleta en el namespace temporal
+NvsLoadResult NvsConfig::load() {
+    NvsLoadResult result;
+
+    // ── Detectar escritura incompleta (corrupción explícita) ─────────────────
     {
         Preferences check;
-        check.begin(NS_PENDING, true);
+        if (!check.begin(NS_PENDING, true)) {
+            Serial.println("[NVS] kReadFailed — no se pudo abrir rcfg_new");
+            result.status = NvsLoadStatus::kReadFailed;
+            return result;
+        }
         const bool pendingExists = check.getUInt("cfgVer", 0) > 0;
         check.end();
 
         if (pendingExists) {
-            Serial.println("[NVS] Namespace temporal detectado — escritura interrumpida, limpiando");
+            Serial.println("[NVS] kCorruptOrIncomplete — escritura interrumpida en rcfg_new");
             Preferences cleanup;
-            cleanup.begin(NS_PENDING, false);
-            cleanup.clear();
-            cleanup.end();
-            // Usar defaults — el namespace principal puede estar incompleto
-            Serial.println("[NVS] Usando defaults de config.h");
-            return RuntimeConfig{};
+            if (cleanup.begin(NS_PENDING, false)) {
+                cleanup.clear();
+                cleanup.end();
+            }
+            // NO devolver defaults como OK: health debe fallar si PENDING_VERIFY.
+            result.status = NvsLoadStatus::kCorruptOrIncomplete;
+            result.config = RuntimeConfig{};
+            return result;
         }
     }
 
-    // Verificar si el namespace principal tiene datos
+    // ── Namespace principal ──────────────────────────────────────────────────
     {
         Preferences check;
-        check.begin(NS_MAIN, true);
+        if (!check.begin(NS_MAIN, true)) {
+            Serial.println("[NVS] kReadFailed — no se pudo abrir rcfg");
+            result.status = NvsLoadStatus::kReadFailed;
+            return result;
+        }
         const bool hasData = check.getUInt("cfgVer", 0) > 0;
         check.end();
 
         if (!hasData) {
-            Serial.println("[NVS] Sin configuracion guardada — usando defaults de config.h");
-            return RuntimeConfig{};
+            Serial.println("[NVS] kOkDefaultsDocumented — sin config; defaults config.h");
+            result.status = NvsLoadStatus::kOkDefaultsDocumented;
+            result.config = RuntimeConfig{};
+            return result;
         }
     }
 
-    const RuntimeConfig cfg = readFromNamespace(NS_MAIN);
-    Serial.printf("[NVS] Configuracion v%u cargada\n", cfg.configVersion);
-    return cfg;
+    Preferences reader;
+    if (!reader.begin(NS_MAIN, true)) {
+        Serial.println("[NVS] kReadFailed — lectura principal");
+        result.status = NvsLoadStatus::kReadFailed;
+        return result;
+    }
+    reader.end();
+
+    result.config = readFromNamespace(NS_MAIN);
+    result.status = NvsLoadStatus::kOkLoaded;
+    Serial.printf("[NVS] kOkLoaded — config v%u\n", result.config.configVersion);
+    return result;
 }
 
 bool NvsConfig::save(const RuntimeConfig& cfg) {
@@ -127,7 +150,9 @@ bool NvsConfig::save(const RuntimeConfig& cfg) {
 
 uint32_t NvsConfig::getVersion() {
     Preferences p;
-    p.begin(NS_MAIN, true);
+    if (!p.begin(NS_MAIN, true)) {
+        return 0;
+    }
     const uint32_t v = p.getUInt("cfgVer", 0);
     p.end();
     return v;

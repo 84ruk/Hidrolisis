@@ -16,6 +16,9 @@
 #include "config/WifiCredentials.h"
 #include "provision/Provisioning.h"
 #include "ota/OtaManager.h"
+#include "ota/SafeIoBootstrap.h"
+#include "ota/OtaLocalHealthcheck.h"
+#include "ota/OtaBootConfirmOrder.h"
 
 // ─── Instancias globales ───────────────────────────────────────────────────────
 static TemperatureSensor tempSensor;
@@ -266,6 +269,13 @@ static bool isLoopbackHost(const char* host) {
 
 // ─── Setup ────────────────────────────────────────────────────────────────────
 void setup() {
+    // ── 0. Safe I/O bootstrap OFF (placa/compilación; sin NVS ni red) ─────────
+    // Obligatoria antes de PENDING_VERIFY y de cargar NVS (023-B1b).
+    if (!SafeIoBootstrap::driveCompileTimeOff()) {
+        Serial.begin(115200);
+        LOG_INFO("[BOOT] SafeIoBootstrap FALLÓ — salidas no confirmadas en OFF\n");
+    }
+
     Serial.begin(115200);
     Serial.println();
     Serial.println("[BOOT] 1 after Serial.begin");
@@ -278,22 +288,53 @@ void setup() {
     LOG_INFO("\n=== Reactor de Hidrolisis Enzimatica ===\n");
     LOG_INFO("[FW] Version: %s\n", FIRMWARE_VERSION);
 
-    // Marcar firmware como válido en el sistema OTA del ESP32.
-    // Cancela el rollback automático si BOOTLOADER_APP_ROLLBACK_ENABLE está habilitado.
-    // En firmware de fábrica (sin OTA previa) es un no-op seguro.
-    OtaManager::markBootValid();
-
-    // ── 1. Cargar config de NVS ───────────────────────────────────────────────
-    runtimeCfg = nvsConfig.load();
-    LOG_INFO("[NVS] Config v%d cargada\n", runtimeCfg.configVersion);
+    // ── 1. NVS/config con resultado tipado (023-B1b) ──────────────────────────
+    const NvsLoadResult nvsResult = NvsConfig::load();
+    if (nvsResult.okForHealth()) {
+        runtimeCfg = nvsResult.config;
+    } else {
+        // Fallo explícito: no fingir health OK. Para operación no-PENDING usamos
+        // defaults de compilación (seguros documentados) sin marcar NVS como OK.
+        LOG_INFO("[NVS] Carga no OK para health (status=%d) — runtime defaults\n",
+                 static_cast<int>(nvsResult.status));
+        runtimeCfg = RuntimeConfig{};
+    }
+    LOG_INFO("[NVS] Config v%d (status=%d)\n",
+             runtimeCfg.configVersion, static_cast<int>(nvsResult.status));
     safety.setLimits(runtimeCfg.safetyTempMaxC, runtimeCfg.pumpMaxPulsesHour);
     fsm.setSensorMode(runtimeCfg.sensorMode == 1 ? SensorMode::Commissioning : SensorMode::Required);
     fsm.setPrecheckTicks(runtimeCfg.precheckTicks);
     Serial.println("[BOOT] 3 after config");
     delay(200);
 
+    // ── 1b. Gate OTA PENDING_VERIFY (antes de Wi‑Fi/MQTT/provisioning) ────────
+    if (OtaManager::isRunningImagePendingVerify()) {
+        LOG_INFO("[OTA] Imagen en PENDING_VERIFY — healthcheck local\n");
+        OtaBootConfirmOrder bootOrder;
+
+        const bool safeIoIdle = SafeIoBootstrap::verifyOutputsIdle();
+        const bool stabilityOk = OtaLocalHealthcheck::runStartupStabilityWindow();
+        OtaLocalHealthcheck::Inputs healthIn;
+        healthIn.safeIoIdle = safeIoIdle;
+        healthIn.nvsStatus = nvsResult.status;
+        healthIn.stabilityWindowPassed = stabilityOk;
+        const bool healthOk = OtaLocalHealthcheck::evaluate(healthIn);
+
+        if (healthOk && bootOrder.noteLocalHealthPassed() &&
+            bootOrder.confirmLocalBoot()) {
+            OtaManager::markBootValid();
+            LOG_INFO("[OTA] Boot local confirmado (sin depender de red)\n");
+        } else {
+            LOG_INFO("[OTA] Health FAIL (safeIo=%d nvs=%d stable=%d) — rollback\n",
+                     safeIoIdle ? 1 : 0,
+                     static_cast<int>(nvsResult.status),
+                     stabilityOk ? 1 : 0);
+            OtaManager::markInvalidAndRollbackAndReboot();  // no retorna
+        }
+    }
+
     // ── 2. Credenciales MQTT y WiFi (NVS) ────────────────────────────────────
-    // Provisioning ANTES del hardware: el portal SoftAP no requiere sensores I2C.
+    // Provisioning ANTES del hardware restante: el portal SoftAP no requiere sensores I2C.
     // Primer arranque → provisioning via portal SoftAP captivo.
     // Arranques subsiguientes → credenciales desde NVS.
     //

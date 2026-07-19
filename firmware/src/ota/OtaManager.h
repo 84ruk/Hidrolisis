@@ -30,12 +30,10 @@ class MqttManager;
  *   - En el primer boot del firmware nuevo, llamar markBootValid() para confirmar
  *     que el firmware arrancó correctamente (cancela rollback automático si habilitado).
  *
- * Uso en main.cpp:
- *   static OtaManager ota;
- *   // en setup():
+ * Uso en main.cpp (023-B1b):
+ *   SafeIoBootstrap → NVS tipado → si PENDING_VERIFY: health → markBootValid
+ *   o markInvalidAndRollbackAndReboot. Luego Wi‑Fi/MQTT.
  *   ota.setMqttManager(&mqtt);
- *   OtaManager::markBootValid();
- *   // en MqttManager se registra el handler OTA y llama ota.handleTrigger(doc)
  */
 class OtaManager {
 public:
@@ -62,16 +60,23 @@ public:
     void setMqttManager(MqttManager* mqtt) { _mqtt = mqtt; }
 
     /**
-     * Marca el firmware actual como válido en el sistema OTA del ESP32.
-     *
-     * Debe llamarse al inicio de setup() después de inicializar los componentes
-     * críticos. Cancela el rollback automático del bootloader (si está habilitado
-     * mediante BOOTLOADER_APP_ROLLBACK_ENABLE en sdkconfig).
-     *
-     * Sin esta llamada, algunos bootloaders revertirán al firmware anterior
-     * en el próximo reboot si detectan que el nuevo no se confirmó.
+     * true si la partición en ejecución está en ESP_OTA_IMG_PENDING_VERIFY.
+     * Si no se puede leer el estado, retorna false (no confirmar por este path).
+     */
+    static bool isRunningImagePendingVerify();
+
+    /**
+     * Marca el firmware actual como válido (cancela rollback).
+     * Solo tras healthcheck local OK en PENDING_VERIFY (023-B1b).
      */
     static void markBootValid();
+
+    /**
+     * Diagnóstico local fallido en PENDING_VERIFY: marca inválida y reinicia.
+     * Guard: si la partición NO está en PENDING_VERIFY, no invalida ni reinicia.
+     * Si la API de invalidación falla → esp_restart. Nunca halt indefinido.
+     */
+    static void markInvalidAndRollbackAndReboot();
 
 private:
     MqttManager* _mqtt = nullptr;

@@ -42,6 +42,9 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [x] CHK028 Rollback: “habilitado en SDK usado; pendiente prueba S3 no productivo” (no “confirmado en campo”)
 - [x] CHK029 Vector golden verificado en mbedTLS host/native (023-B1a; Node verify-only)
 - [x] CHK030a Orden boot-confirmation: health → local confirm → remote (023-B1a; sin flash)
+- [x] CHK032b Safe I/O bootstrap OFF compile-time antes de NVS/PENDING (023-B1b)
+- [x] CHK032c NvsLoadStatus tipado; corrupción ≠ defaults OK (023-B1b)
+- [x] CHK032d PENDING_VERIFY: health OK→markValid; FAIL→invalid+reboot (023-B1b)
 ## Anti-rollback y boot
 
 - [x] CHK030 Rechazo de versionInt no estrictamente superior (también recovery en 023-A)

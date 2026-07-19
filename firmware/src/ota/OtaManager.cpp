@@ -16,12 +16,27 @@ static constexpr size_t OTA_CHUNK_SIZE = 4096;
 // firmwares de ~1.9 MB sobre WiFi doméstico.
 static constexpr int OTA_HTTP_TIMEOUT_MS = 60000;
 
-// ─── markBootValid ────────────────────────────────────────────────────────────
+// ─── Boot confirmation / rollback (023-B1b) ───────────────────────────────────
+
+bool OtaManager::isRunningImagePendingVerify() {
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if (running == nullptr) {
+        LOG_INFO("[OTA] No se pudo obtener partición en ejecución\n");
+        return false;
+    }
+    esp_ota_img_states_t state;
+    const esp_err_t err = esp_ota_get_state_partition(running, &state);
+    if (err != ESP_OK) {
+        LOG_INFO("[OTA] esp_ota_get_state_partition error: %d — no PENDING_VERIFY\n", err);
+        return false;
+    }
+    return state == ESP_OTA_IMG_PENDING_VERIFY;
+}
 
 void OtaManager::markBootValid() {
     // Cancela el rollback automático del bootloader.
     // Es un no-op si BOOTLOADER_APP_ROLLBACK_ENABLE no está habilitado,
-    // por lo que es seguro llamarla siempre.
+    // por lo que es seguro llamarla cuando el health local ya pasó.
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
     if (err == ESP_OK) {
         LOG_VERBOSE("[OTA] Firmware marcado como válido (rollback cancelado)\n");
@@ -30,6 +45,19 @@ void OtaManager::markBootValid() {
     } else {
         LOG_INFO("[OTA] Advertencia: esp_ota_mark_app_valid_cancel_rollback error: %d\n", err);
     }
+}
+
+void OtaManager::markInvalidAndRollbackAndReboot() {
+    if (!isRunningImagePendingVerify()) {
+        LOG_INFO("[OTA] markInvalidAndRollbackAndReboot ignorado — no PENDING_VERIFY\n");
+        return;
+    }
+    LOG_INFO("[OTA] Health local FAIL en PENDING_VERIFY — invalidando y reiniciando\n");
+    const esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+    // Éxito: no retorna (reinicia). Fallo: fallback explícito (nunca halt).
+    LOG_INFO("[OTA] mark_app_invalid_rollback_and_reboot falló (%d) — esp_restart\n",
+             static_cast<int>(err));
+    esp_restart();
 }
 
 // ─── handleTrigger ────────────────────────────────────────────────────────────
