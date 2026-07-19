@@ -59,6 +59,9 @@ export default () => {
       manifestPrivateKeyPem: value.OTA_MANIFEST_PRIVATE_KEY_PEM as
         | string
         | undefined,
+      manifestPrivateKeyFile: value.OTA_MANIFEST_PRIVATE_KEY_FILE as
+        | string
+        | undefined,
       downloadHostAllowlist: value.OTA_DOWNLOAD_HOST_ALLOWLIST as string,
     },
     CONFIG_ACK_TIMEOUT_MS: value.CONFIG_ACK_TIMEOUT_MS,

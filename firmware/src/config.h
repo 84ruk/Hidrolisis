@@ -14,6 +14,27 @@
   #endif
 #endif
 
+#if defined(OTA_LAB_SIGNED)
+  #if defined(BUILD_ENV_PROD)
+    #error "OTA_LAB_SIGNED must not be combined with BUILD_ENV_PROD (lab-only)"
+  #endif
+  #if defined(BUILD_ENV_DEV)
+    #error "OTA_LAB_SIGNED must not be combined with BUILD_ENV_DEV; use BUILD_ENV_LAB"
+  #endif
+  #if !defined(BUILD_ENV_LAB)
+    #error "OTA_LAB_SIGNED requires BUILD_ENV_LAB=1"
+  #endif
+#endif
+
+#if defined(OTA_PROD_SIGNED)
+  #if !defined(BUILD_ENV_PROD)
+    #error "OTA_PROD_SIGNED requires BUILD_ENV_PROD=1"
+  #endif
+  #if defined(OTA_LAB_SIGNED) || defined(BUILD_ENV_LAB) || defined(BUILD_ENV_DEV)
+    #error "OTA_PROD_SIGNED must not combine with lab/dev flags"
+  #endif
+#endif
+
 // ─── WiFi ──────────────────────────────────────────────────────────────────────
 // Las credenciales WiFi se recopilan en el portal SoftAP durante el provisioning
 // y se almacenan en NVS (namespace "wifi_cfg"). No hay credenciales en compile time.

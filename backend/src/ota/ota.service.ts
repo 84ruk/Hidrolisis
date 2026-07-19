@@ -40,6 +40,10 @@ import {
   type OtaManifestFields,
 } from './ota-manifest.canonical';
 import { signOtaManifest, verifyOtaManifest } from './ota-manifest.crypto';
+import {
+  manifestPrivateKeyConfigMessage,
+  resolveManifestPrivateKeyPem,
+} from './ota-manifest-private-key';
 
 @Injectable()
 export class OtaService implements OnModuleInit, OnModuleDestroy {
@@ -53,6 +57,13 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
   private readonly manifestKeyId: string;
   private readonly manifestChannel: string;
   private readonly manifestPrivateKeyPem: string | undefined;
+  private readonly manifestPrivateKeySource: 'pem' | 'file' | undefined;
+  private readonly manifestPrivateKeyResolveFailure:
+    | 'missing'
+    | 'both'
+    | 'file_unreadable'
+    | 'file_empty'
+    | undefined;
   private readonly downloadHostAllowlist: string;
   private confirmWatchdogTimer?: NodeJS.Timeout;
 
@@ -84,17 +95,21 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
       this.config.get<string>('ota.manifestKeyId') ?? 'root-test-1';
     this.manifestChannel =
       this.config.get<string>('ota.manifestChannel') ?? 'stable';
-    this.manifestPrivateKeyPem = this.normalizePem(
-      this.config.get<string>('ota.manifestPrivateKeyPem'),
-    );
+    const keyResolved = resolveManifestPrivateKeyPem({
+      pemFromEnv: this.config.get<string>('ota.manifestPrivateKeyPem'),
+      filePathFromEnv: this.config.get<string>('ota.manifestPrivateKeyFile'),
+    });
+    if (keyResolved.ok) {
+      this.manifestPrivateKeyPem = keyResolved.pem;
+      this.manifestPrivateKeySource = keyResolved.source;
+      this.manifestPrivateKeyResolveFailure = undefined;
+    } else {
+      this.manifestPrivateKeyPem = undefined;
+      this.manifestPrivateKeySource = undefined;
+      this.manifestPrivateKeyResolveFailure = keyResolved.reason;
+    }
     this.downloadHostAllowlist =
       this.config.get<string>('ota.downloadHostAllowlist') ?? 'localhost,127.0.0.1';
-  }
-
-  /** Permite PEM en env con `\n` escapados. */
-  private normalizePem(pem?: string): string | undefined {
-    if (!pem?.trim()) return undefined;
-    return pem.replace(/\\n/g, '\n').trim();
   }
 
   onModuleInit(): void {
@@ -103,7 +118,7 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
     }, this.confirmWatchdogIntervalMs);
     this.confirmWatchdogTimer.unref?.();
     this.logger.log(
-      `OTA confirm watchdog cada ${this.confirmWatchdogIntervalMs}ms; timeout remoto=${this.remoteConfirmTimeoutMs}ms (timed_out ≠ rollback)`,
+      `OTA confirm watchdog cada ${this.confirmWatchdogIntervalMs}ms; timeout remoto=${this.remoteConfirmTimeoutMs}ms (timed_out ≠ rollback); manifestKey=${this.manifestPrivateKeySource ?? 'none'}`,
     );
   }
 
@@ -274,7 +289,7 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
   async deploy(firmwareId: string, deviceId: string, actorId?: string) {
     if (!this.manifestPrivateKeyPem?.trim()) {
       throw new ServiceUnavailableException(
-        'OTA firmado no configurado: falta OTA_MANIFEST_PRIVATE_KEY_PEM',
+        manifestPrivateKeyConfigMessage(this.manifestPrivateKeyResolveFailure),
       );
     }
 

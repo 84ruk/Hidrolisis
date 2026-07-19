@@ -3,7 +3,7 @@
 #include "OtaManifestVerify.h"
 #include "OtaManifestCanonical.h"
 #include "OtaManifestTrigger.h"
-#include "OtaRootPublicKey.h"
+#include "OtaRootPublicKeyProvider.h"
 #include "OtaConfirmedStateStore.h"
 #include "OtaHttpsAllowlist.h"
 #include "../mqtt/MqttManager.h"
@@ -283,6 +283,12 @@ void OtaManager::handleTrigger(const JsonDocument& doc) {
     }
 
     // ── Firma ECDSA antes de cualquier flash ──────────────────────────────────
+#if defined(OTA_SIGNED_MANIFEST_DISABLED)
+    // BUILD_ENV_PROD sin OTA_PROD_SIGNED: no aceptar manifests (golden bloqueada).
+    LOG_INFO("[OTA] Signed OTA disabled in this build (no prod root key)\n");
+    publishStatus(fields.updateId, "error", "signed_ota_disabled");
+    return;
+#else
     char material[1024];
     const size_t materialLen =
         ota_manifest::buildCanonicalMaterial(fields, material, sizeof(material));
@@ -300,6 +306,7 @@ void OtaManager::handleTrigger(const JsonDocument& doc) {
         return;
     }
     publishStatus(fields.updateId, "verifying");
+#endif
 
     // ── time_valid fail-closed + ventana issuedAt/expiresAt ───────────────────
     char nowIso[32];

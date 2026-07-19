@@ -135,8 +135,10 @@ export const envSchema = Joi.object({
   OTA_MANIFEST_WINDOW_MINUTES: Joi.number().integer().min(1).default(15),
   OTA_MANIFEST_KEY_ID: Joi.string().default('root-test-1'),
   OTA_MANIFEST_CHANNEL: Joi.string().default('stable'),
-  // PKCS8 PEM ECDSA P-256. Obligatorio para deploy firmado (fail-closed).
+  // PKCS8 PEM ECDSA P-256 en variable (alternativa a FILE; mutuamente exclusivo).
   OTA_MANIFEST_PRIVATE_KEY_PEM: Joi.string().optional(),
+  // Ruta local a PKCS8 PEM (preferido lab). Mutuamente exclusivo con *_PEM.
+  OTA_MANIFEST_PRIVATE_KEY_FILE: Joi.string().optional(),
   // Hosts permitidos en URL de descarga OTA (CSV). Fail-closed si vacío en deploy.
   OTA_DOWNLOAD_HOST_ALLOWLIST: Joi.string().default('localhost,127.0.0.1'),
 
