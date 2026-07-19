@@ -287,6 +287,7 @@ void setup() {
     delay(500);
     LOG_INFO("\n=== Reactor de Hidrolisis Enzimatica ===\n");
     LOG_INFO("[FW] Version: %s\n", FIRMWARE_VERSION);
+    OtaManager::logRunningImageIdentity();
 
     // ── 1. NVS/config con resultado tipado (023-B1b) ──────────────────────────
     const NvsLoadResult nvsResult = NvsConfig::load();
@@ -324,7 +325,11 @@ void setup() {
             bootOrder.confirmLocalBoot()) {
             OtaManager::markBootValid();
             LOG_INFO("[OTA] Boot local confirmado (sin depender de red)\n");
+            OtaManager::logRunningImageIdentity();  // debe reportar VALID tras confirm
         } else {
+#ifdef OTA_LAB_FORCE_HEALTH_FAIL
+            LOG_INFO("[OTA] LAB: health forzado a FAIL (OTA_LAB_FORCE_HEALTH_FAIL)\n");
+#endif
             LOG_INFO("[OTA] Health FAIL (safeIo=%d nvs=%d stable=%d) — rollback\n",
                      safeIoIdle ? 1 : 0,
                      static_cast<int>(nvsResult.status),

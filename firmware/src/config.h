@@ -1,8 +1,18 @@
 #pragma once
 
 // ─── Firmware ──────────────────────────────────────────────────────────────────
+#ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION     "1.0.0"
+#endif
+#ifndef FIRMWARE_VERSION_INT
 #define FIRMWARE_VERSION_INT 10000U   // major*10000 + minor*100 + patch — para comparación OTA
+#endif
+
+#if defined(OTA_LAB_FORCE_HEALTH_FAIL)
+  #if defined(BUILD_ENV_DEV) || defined(BUILD_ENV_PROD)
+    #error "OTA_LAB_FORCE_HEALTH_FAIL must not be combined with BUILD_ENV_DEV or BUILD_ENV_PROD (lab-only)"
+  #endif
+#endif
 
 // ─── WiFi ──────────────────────────────────────────────────────────────────────
 // Las credenciales WiFi se recopilan en el portal SoftAP durante el provisioning

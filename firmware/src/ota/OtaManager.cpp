@@ -16,7 +16,19 @@ static constexpr size_t OTA_CHUNK_SIZE = 4096;
 // firmwares de ~1.9 MB sobre WiFi doméstico.
 static constexpr int OTA_HTTP_TIMEOUT_MS = 60000;
 
-// ─── Boot confirmation / rollback (023-B1b) ───────────────────────────────────
+// ─── Boot confirmation / rollback (023-B1b / B1c) ─────────────────────────────
+
+static const char* otaImgStateName(esp_ota_img_states_t state) {
+    switch (state) {
+        case ESP_OTA_IMG_NEW:             return "NEW";
+        case ESP_OTA_IMG_PENDING_VERIFY:  return "PENDING_VERIFY";
+        case ESP_OTA_IMG_VALID:           return "VALID";
+        case ESP_OTA_IMG_INVALID:         return "INVALID";
+        case ESP_OTA_IMG_ABORTED:         return "ABORTED";
+        case ESP_OTA_IMG_UNDEFINED:       return "UNDEFINED";
+        default:                          return "UNKNOWN";
+    }
+}
 
 bool OtaManager::isRunningImagePendingVerify() {
     const esp_partition_t* running = esp_ota_get_running_partition();
@@ -31,6 +43,33 @@ bool OtaManager::isRunningImagePendingVerify() {
         return false;
     }
     return state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+void OtaManager::logRunningImageIdentity() {
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if (running == nullptr) {
+        LOG_INFO("[OTA] running=<none> state=UNAVAILABLE ver=%s verInt=%u\n",
+                 FIRMWARE_VERSION, static_cast<unsigned>(FIRMWARE_VERSION_INT));
+        return;
+    }
+
+    const char* label =
+        (running->label[0] != '\0') ? running->label : "(no-label)";
+
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    const esp_err_t err = esp_ota_get_state_partition(running, &state);
+    const char* stateName = (err == ESP_OK) ? otaImgStateName(state) : "READ_FAIL";
+
+    LOG_INFO("[OTA] running=%s addr=0x%08lx size=0x%lx state=%s ver=%s verInt=%u\n",
+             label,
+             static_cast<unsigned long>(running->address),
+             static_cast<unsigned long>(running->size),
+             stateName,
+             FIRMWARE_VERSION,
+             static_cast<unsigned>(FIRMWARE_VERSION_INT));
+#ifdef OTA_LAB_FORCE_HEALTH_FAIL
+    LOG_INFO("[OTA] LAB_IMAGE=health_fail (OTA_LAB_FORCE_HEALTH_FAIL)\n");
+#endif
 }
 
 void OtaManager::markBootValid() {

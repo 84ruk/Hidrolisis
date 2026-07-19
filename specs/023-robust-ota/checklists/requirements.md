@@ -87,6 +87,8 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [ ] CHK074 Fuente autoritativa idle edge congelada
 - [ ] CHK075 Verify mbedTLS del vector golden en lab
 - [ ] CHK076 Prueba controlada rollback en ESP32-S3 no productivo
+- [x] CHK076a Protocolo B1c + env lab_ota_health_fail + telemetría slot/estado (fixture; PASS pendiente)
+- [x] CHK076b Clasificación PASS_ROLLBACK / INCONCLUSIVE_TOOLCHAIN / FAIL_ROLLBACK / ABORT_RECOVERED
 
 ## Criterio 023-A documental
 

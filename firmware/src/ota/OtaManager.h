@@ -66,6 +66,13 @@ public:
     static bool isRunningImagePendingVerify();
 
     /**
+     * Loguea por Serial la identidad OTA de la imagen en ejecución:
+     * label (ota_0/ota_1), offset, estado (NEW/PENDING_VERIFY/VALID/…),
+     * FIRMWARE_VERSION / FIRMWARE_VERSION_INT. Para bitácora de laboratorio (023-B1c).
+     */
+    static void logRunningImageIdentity();
+
+    /**
      * Marca el firmware actual como válido (cancela rollback).
      * Solo tras healthcheck local OK en PENDING_VERIFY (023-B1b).
      */

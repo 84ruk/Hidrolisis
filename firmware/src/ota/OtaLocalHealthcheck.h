@@ -17,9 +17,15 @@ struct Inputs {
 
 /** true solo si safe I/O idle + NVS OK para health + stability window. */
 inline bool evaluate(const Inputs& in) {
+#ifdef OTA_LAB_FORCE_HEALTH_FAIL
+  // Imagen de laboratorio B: fallo local intencional (023-B1c). Sin red.
+  (void)in;
+  return false;
+#else
   const bool nvsOk = in.nvsStatus == NvsLoadStatus::kOkLoaded ||
                      in.nvsStatus == NvsLoadStatus::kOkDefaultsDocumented;
   return in.safeIoIdle && nvsOk && in.stabilityWindowPassed;
+#endif
 }
 
 /**
