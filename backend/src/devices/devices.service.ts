@@ -46,6 +46,7 @@ import {
   DeviceUpdateHeartbeatDebounceStore,
   resolveHeartbeatDeviceUpdate,
 } from './device-update-heartbeat.policy';
+import { parseOtaEligibilityFromHeartbeat } from '../ota/ota-eligibility-gate';
 
 // Charset sin caracteres ambiguos (0/O, 1/I/L) para códigos legibles por humanos
 const PROVISION_CODE_CHARSET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // 31 chars
@@ -123,7 +124,14 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
    */
   @OnEvent(MQTT_EVENTS.HEARTBEAT)
   async onHeartbeat(payload: HeartbeatPayload): Promise<void> {
-    const { deviceId, macAddress, configVersion: deviceConfigVer, ...rest } = payload;
+    const {
+      deviceId,
+      macAddress,
+      configVersion: deviceConfigVer,
+      otaEligibility: rawEligibility,
+      otaEligibilityReasons: rawReasons,
+      ...rest
+    } = payload;
 
     // ── Detección de conflicto MAC ────────────────────────────────────────────
     if (macAddress) {
@@ -152,8 +160,25 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       include: { config: true },
     });
 
-    // ── Upsert del device ─────────────────────────────────────────────────────
+    // ── Snapshot OTA (T042): válido → write; ausente/inválido → clear inmediato ─
+    const parsedSnap = parseOtaEligibilityFromHeartbeat({
+      otaEligibility: rawEligibility,
+      otaEligibilityReasons: rawReasons,
+    });
     const now = new Date();
+    const snapshotFields = parsedSnap.ok
+      ? {
+          otaEligibility: parsedSnap.eligibility,
+          otaEligibilityReasons: parsedSnap.reasons,
+          otaEligibilityReceivedAt: now,
+        }
+      : {
+          otaEligibility: null,
+          otaEligibilityReasons: Prisma.DbNull,
+          otaEligibilityReceivedAt: null,
+        };
+
+    // ── Upsert del device ─────────────────────────────────────────────────────
     const device = await this.prisma.device.upsert({
       where:  { deviceId },
       create: {
@@ -166,6 +191,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         freeHeapBytes:   rest.freeHeapBytes   ?? null,
         uptimeSeconds:   rest.uptimeSeconds   ?? null,
         ipAddress:       rest.ipAddress       ?? null,
+        ...snapshotFields,
       },
       update: {
         lastSeenAt:      now,
@@ -174,6 +200,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         freeHeapBytes:   rest.freeHeapBytes   ?? undefined,
         uptimeSeconds:   rest.uptimeSeconds   ?? undefined,
         ipAddress:       rest.ipAddress       ?? undefined,
+        ...snapshotFields,
       },
       include: { config: true },
     });

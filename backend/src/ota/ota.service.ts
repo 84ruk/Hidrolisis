@@ -24,6 +24,7 @@ import type { ReadStream } from 'fs';
 import {
   isOtaDeployFailureCount,
   isOtaDeploySuccess,
+  OTA_STATUS_GATE_SKIPPED,
   resolveOtaDeployStatusUpdate,
 } from './ota-deploy-status.machine';
 import {
@@ -44,6 +45,10 @@ import {
   manifestPrivateKeyConfigMessage,
   resolveManifestPrivateKeyPem,
 } from './ota-manifest-private-key';
+import {
+  evaluateOtaEligibilityGate,
+  type OtaEligibilityValue,
+} from './ota-eligibility-gate';
 
 @Injectable()
 export class OtaService implements OnModuleInit, OnModuleDestroy {
@@ -308,23 +313,82 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
 
     const device = await this.prisma.device.findUnique({
       where: { deviceId },
-      select: { deviceId: true, isAllowed: true },
+      select: {
+        deviceId: true,
+        isAllowed: true,
+        otaEligibility: true,
+        otaEligibilityReasons: true,
+        otaEligibilityReceivedAt: true,
+      },
     });
     if (!device) throw new NotFoundException(`Device ${deviceId} no encontrado`);
     if (!device.isAllowed) {
       throw new BadRequestException('El dispositivo debe estar aprobado para recibir OTA');
     }
 
-    // Generar token de descarga
-    const plainToken = randomBytes(32).toString('hex');
-    const tokenHash  = createHash('sha256').update(plainToken).digest('hex');
+    const now = new Date();
+    const reasonsRaw = device.otaEligibilityReasons;
+    const reasons = Array.isArray(reasonsRaw)
+      ? (reasonsRaw as unknown[]).filter((r): r is string => typeof r === 'string')
+      : null;
+    const gate = evaluateOtaEligibilityGate(
+      {
+        otaEligibility:
+          device.otaEligibility === 'idle' ||
+          device.otaEligibility === 'active' ||
+          device.otaEligibility === 'unknown'
+            ? (device.otaEligibility as OtaEligibilityValue)
+            : null,
+        otaEligibilityReasons: reasons,
+        otaEligibilityReceivedAt: device.otaEligibilityReceivedAt,
+      },
+      now,
+    );
 
-    const issuedAt = new Date();
+    if (!gate.allow) {
+      // NOT NULL downloadTokenHash: entropy aleatoria sin preimagen (no canjeable vía /ota/download).
+      const unredeemableTokenHash = randomBytes(32).toString('hex');
+      const deployment = await this.prisma.otaDeployment.create({
+        data: {
+          firmwareId,
+          deviceId,
+          downloadTokenHash: unredeemableTokenHash,
+          // Columna NOT NULL; ya expirada — no hay token plano asociado.
+          tokenExpiresAt: now,
+          status: OtaDeployStatus.GATE_SKIPPED,
+          detail: gate.detail,
+          completedAt: now,
+        },
+        select: {
+          id: true,
+          updateId: true,
+          status: true,
+          detail: true,
+        },
+      });
+
+      this.logger.log(
+        `OTA deploy GATE_SKIPPED — device="${deviceId}" updateId="${deployment.updateId}" detail="${gate.detail}"`,
+      );
+
+      return {
+        deploymentId: deployment.id,
+        updateId: deployment.updateId,
+        firmwareVersion: firmware.version,
+        deviceId,
+        status: OTA_STATUS_GATE_SKIPPED,
+        detail: gate.detail,
+      };
+    }
+
+    // Allow: token de descarga canjeable + manifest firmado + MQTT trigger
+    const plainToken = randomBytes(32).toString('hex');
+    const tokenHash = createHash('sha256').update(plainToken).digest('hex');
     const windowMs = this.manifestWindowMinutes * 60_000;
-    const expiresAt = new Date(issuedAt.getTime() + windowMs);
-    // Token ≤ ventana de manifest (ADR-B1).
+    const issuedAt = now;
+    const expiresAt = new Date(now.getTime() + windowMs);
     const tokenTtlMs = Math.min(this.tokenExpiryMinutes * 60_000, windowMs);
-    const tokenExpiresAt = new Date(issuedAt.getTime() + tokenTtlMs);
+    const tokenExpiresAt = new Date(now.getTime() + tokenTtlMs);
 
     const deployment = await this.prisma.otaDeployment.create({
       data: {
@@ -422,6 +486,7 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
       updateId:     deployment.updateId,
       firmwareVersion: firmware.version,
       deviceId,
+      status: OtaDeployStatus.PENDING,
       tokenExpiresAt: deployment.tokenExpiresAt,
       deployedAt: deployment.deployedAt,
       expiresAt: fields.expiresAt,

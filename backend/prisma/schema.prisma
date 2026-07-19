@@ -291,6 +291,14 @@ model Device {
   lastOtaAt              DateTime? @map("last_ota_at")
   otaFailureCount        Int       @default(0) @map("ota_failure_count")
 
+  // ── OTA eligibility snapshot (023 T042 / T014) ────────────────────────────────
+  /// Último otaEligibility reportado por el edge: idle | active | unknown.
+  otaEligibility           String?   @map("ota_eligibility")
+  /// Razones estables del snapshot (JSON string[]). idle ⇒ [].
+  otaEligibilityReasons    Json?     @map("ota_eligibility_reasons")
+  /// Hora servidor al recibir un snapshot válido (nunca RTC del ESP32).
+  otaEligibilityReceivedAt DateTime? @map("ota_eligibility_received_at")
+
   // ── Config sync ──────────────────────────────────────────────────────────────
   /// Versión de config que el device confirmó via ACK.
   configVersion  Int?      @map("config_version")

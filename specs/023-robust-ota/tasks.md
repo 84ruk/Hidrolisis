@@ -148,9 +148,10 @@
   - **Hecho (2026-07-19):** `test/unit/ota-eligibility-gate.spec.ts` — RED verified pre-T042: 2 PASS / 3 expected gate failures (active, unknown, stale); deterministic 90 s boundary. Sin módulo productivo de gate; enforce/persistencia/tenant = T042.
   - **Detenerse si:** gate usa solo `sensorMode` como idle
 
-- [ ] **T042** — Backend: enforce gate antes de publish trigger + tenant isolation
+- [x] **T042** — Backend: enforce gate antes de publish trigger + tenant isolation
   - **Gate:** T041
   - **Contrato snapshot (T040.2):** heartbeat sin campo o con elegibilidad inválida **invalida de inmediato** el snapshot OTA previo (no conserva `idle` anterior); `lastSeenAt` se actualiza igual
+  - **Hecho (2026-07-19):** 95 PASS; T041 gate 5/5 PASS; Prisma validate PASS; snapshot fail-closed, tenant isolation y zero-MQTT gate skip
   - **Detenerse si:** ADMIN cross-tenant puede deploy
 
 - [ ] **T043** — [P] Tests firmware: revalidación local → `GATE_SKIPPED` sin flash

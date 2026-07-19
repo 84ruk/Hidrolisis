@@ -47,6 +47,9 @@ function makeDevice(overrides: Partial<Record<string, unknown>> = {}) {
     provisioningCodeHash: null,
     assignedFirmwareId: null,
     tenantId: null,
+    otaEligibility: null,
+    otaEligibilityReasons: null,
+    otaEligibilityReceivedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     config: null,
@@ -184,6 +187,76 @@ describe('DevicesService', () => {
       );
       // Device nuevo sin isAllowed → no debe publicar config
       expect(mockMqtt.publish).not.toHaveBeenCalled();
+    });
+
+    it('T042: HB con elegibilidad válida persiste snapshot y receivedAt servidor', async () => {
+      const past = new Date('2026-07-19T17:00:00.000Z');
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({ lastSeenAt: past, isAllowed: true }),
+        config: null,
+      });
+      mockPrisma.device.findFirst.mockResolvedValue(null);
+      mockPrisma.device.upsert.mockResolvedValue({
+        ...makeDevice({ isAllowed: true }),
+        config: null,
+      });
+
+      await service.onHeartbeat({
+        deviceId: 'reactor-001',
+        otaEligibility: 'idle',
+        otaEligibilityReasons: [],
+      });
+
+      expect(mockPrisma.device.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            lastSeenAt: expect.any(Date),
+            otaEligibility: 'idle',
+            otaEligibilityReasons: [],
+            otaEligibilityReceivedAt: expect.any(Date),
+          }),
+        }),
+      );
+      const updateArg = mockPrisma.device.upsert.mock.calls[0][0].update;
+      expect(updateArg.lastSeenAt.getTime()).toBe(
+        updateArg.otaEligibilityReceivedAt.getTime(),
+      );
+    });
+
+    it('T042: HB ausente/inválido limpia snapshot y conserva lastSeenAt', async () => {
+      mockPrisma.device.findUnique.mockResolvedValue({
+        ...makeDevice({
+          isAllowed: true,
+          otaEligibility: 'idle',
+          otaEligibilityReasons: [],
+          otaEligibilityReceivedAt: new Date('2026-07-19T17:58:00.000Z'),
+        }),
+        config: null,
+      });
+      mockPrisma.device.findFirst.mockResolvedValue(null);
+      mockPrisma.device.upsert.mockResolvedValue({
+        ...makeDevice({ isAllowed: true }),
+        config: null,
+      });
+
+      await service.onHeartbeat({
+        deviceId: 'reactor-001',
+        // idle con reasons no vacías → incoherente → clear
+        otaEligibility: 'idle',
+        otaEligibilityReasons: ['edge_state_active'],
+      });
+
+      expect(mockPrisma.device.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            lastSeenAt: expect.any(Date),
+            otaEligibility: null,
+            otaEligibilityReceivedAt: null,
+          }),
+        }),
+      );
+      const updateArg = mockPrisma.device.upsert.mock.calls[0][0].update;
+      expect(updateArg.otaEligibilityReasons).toBeDefined();
     });
 
     it('no emite device:update en heartbeat de solo presencia dentro de 60s', async () => {

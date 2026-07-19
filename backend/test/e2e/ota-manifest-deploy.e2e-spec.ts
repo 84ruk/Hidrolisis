@@ -103,6 +103,9 @@ describe('OTA signed manifest deploy (e2e) — T032/T034', () => {
         firstSeenAt: new Date(),
         lastSeenAt: new Date(),
         tenantId,
+        otaEligibility: 'idle',
+        otaEligibilityReasons: [],
+        otaEligibilityReceivedAt: new Date(),
       },
     });
   });

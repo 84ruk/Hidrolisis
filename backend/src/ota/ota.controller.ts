@@ -28,6 +28,9 @@ import { getRequestMetadata } from '../audit/audit.utils';
 import type { UserResponse } from '../users/users.service';
 import { OtaService } from './ota.service';
 import { UploadFirmwareDto } from './dto/ota.dto';
+import { PrismaService } from '../prisma/prisma.service';
+import { assertTenantAccessToDevice } from '../common/utils/reactor-tenant.utils';
+import { OTA_STATUS_GATE_SKIPPED } from './ota-deploy-status.machine';
 
 // Tamaño máximo del binario de firmware: 2 MB (suficiente para ESP32 con partición min_spiffs)
 const MAX_FIRMWARE_SIZE_BYTES = 2 * 1024 * 1024;
@@ -38,6 +41,7 @@ export class OtaController {
   constructor(
     private readonly ota: OtaService,
     private readonly audit: AuditService,
+    private readonly prisma: PrismaService,
   ) {}
 
   // ──────────────────────────────────────────────────────────────────────────────
@@ -164,18 +168,27 @@ export class OtaController {
     @CurrentUser() actor: UserResponse,
     @Req() req: Request,
   ) {
+    await assertTenantAccessToDevice(this.prisma, actor, deviceId);
+
     const result = await this.ota.deploy(firmwareId, deviceId, actor.id);
 
     const { ipAddress, userAgent } = getRequestMetadata(req);
+    const isGateSkipped = result.status === OTA_STATUS_GATE_SKIPPED;
     await this.audit.log({
       actor,
-      action: 'firmware.deploy',
+      action: isGateSkipped
+        ? 'firmware.deploy.gate_skipped'
+        : 'firmware.deploy',
       entity: 'OtaDeployment',
       entityId: result.deploymentId,
       metadata: {
         firmwareVersion: result.firmwareVersion,
         deviceId,
         updateId: result.updateId,
+        status: result.status,
+        ...(isGateSkipped && result.detail
+          ? { reason: result.detail }
+          : {}),
       },
       ipAddress,
       userAgent,

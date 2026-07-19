@@ -1,16 +1,13 @@
 /**
- * T041 — Tests backend del gate OTA (test-first, pre-T042).
+ * T041/T042 — Tests backend del gate OTA.
  *
  * Contrato T014: solo idle + fresco (≤ 90 s) + reasons [] → trigger MQTT.
  * active / unknown / stale → GATE_SKIPPED + cero ota/trigger.
  *
- * Fixtures incluyen campos de snapshot previstos para T042
- * (otaEligibility, otaEligibilityReasons, otaEligibilityReceivedAt).
- * El código productivo actual aún no los lee: casos skip quedan RED a propósito.
- *
  * Reloj: FIXED_NOW + Jest fake timers — ages absolutas respecto a ese instante
- * (30_000 / 90_000 / 90_001) para que T042 pueda evaluar frescura sin flaky.
+ * (30_000 / 90_000 / 90_001) para que la frescura no sea flaky.
  */
+import { createHash, randomBytes } from 'crypto';
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { OtaService } from '../../src/ota/ota.service';
@@ -19,6 +16,16 @@ import { MqttService } from '../../src/mqtt/mqtt.service';
 import { generateEphemeralP256KeyPair } from '../../src/ota/ota-manifest.crypto';
 import { OTA_STATUS_GATE_SKIPPED } from '../../src/ota/ota-deploy-status.machine';
 
+jest.mock('crypto', () => {
+  const actual = jest.requireActual<typeof import('crypto')>('crypto');
+  return {
+    ...actual,
+    randomBytes: jest.fn((size: number, ...rest: unknown[]) =>
+      (actual.randomBytes as (...a: unknown[]) => Buffer)(size, ...rest),
+    ),
+  };
+});
+
 const DEVICE_ID = 'reactor-ota-gate-001';
 const FIRMWARE_ID = 'fw-ota-gate-001';
 const DEPLOYMENT_ID = 'dep-ota-gate-001';
@@ -26,6 +33,10 @@ const UPDATE_ID = 'upd-ota-gate-001';
 const FRESHNESS_MS = 90_000;
 /** Instante fijo UTC — toda frescura se mide respecto a este now. */
 const FIXED_NOW = new Date('2026-07-19T18:00:00.000Z');
+
+/** Entropy fija: allow → sha256(hex) canjeable; skip → hex crudo sin preimagen. */
+const FIXED_ENTROPY = Buffer.alloc(32, 0xab);
+const FIXED_ENTROPY_HEX = FIXED_ENTROPY.toString('hex');
 
 const eph = generateEphemeralP256KeyPair();
 
@@ -44,28 +55,7 @@ function countOtaTriggerPublishes(publish: jest.Mock): number {
   ).length;
 }
 
-/** Estado final del deployment según create/update mockeados (contrato T042). */
-function resolveDeploymentOutcome(mockPrisma: {
-  otaDeployment: {
-    create: jest.Mock;
-    update: jest.Mock;
-  };
-}): { status: string | undefined; detail: string | null | undefined } {
-  const updates = mockPrisma.otaDeployment.update.mock.calls as Array<
-    [{ data: { status?: string; detail?: string | null } }]
-  >;
-  if (updates.length > 0) {
-    const last = updates[updates.length - 1][0].data;
-    return { status: last.status, detail: last.detail };
-  }
-  const creates = mockPrisma.otaDeployment.create.mock.calls as Array<
-    [{ data: { status?: string; detail?: string | null } }]
-  >;
-  const created = creates[0]?.[0]?.data;
-  return { status: created?.status, detail: created?.detail ?? null };
-}
-
-describe('OtaService.deploy eligibility gate (T041 test-first)', () => {
+describe('OtaService.deploy eligibility gate (T041/T042)', () => {
   let service: OtaService;
   let mockPrisma: {
     firmwareRelease: { findUnique: jest.Mock };
@@ -73,6 +63,7 @@ describe('OtaService.deploy eligibility gate (T041 test-first)', () => {
     otaDeployment: { create: jest.Mock; update: jest.Mock };
   };
   let mockMqtt: { publish: jest.Mock };
+  const randomBytesMock = randomBytes as unknown as jest.Mock;
 
   const firmwareRow = {
     id: FIRMWARE_ID,
@@ -85,11 +76,15 @@ describe('OtaService.deploy eligibility gate (T041 test-first)', () => {
 
   beforeEach(() => {
     jest.useFakeTimers({ now: FIXED_NOW });
+    randomBytesMock.mockImplementation((size: number) =>
+      jest.requireActual<typeof import('crypto')>('crypto').randomBytes(size),
+    );
   });
 
   afterEach(() => {
     service?.onModuleDestroy();
     jest.useRealTimers();
+    randomBytesMock.mockReset();
   });
 
   function deviceRow(snap: SnapshotFixture) {
@@ -100,7 +95,6 @@ describe('OtaService.deploy eligibility gate (T041 test-first)', () => {
     return {
       deviceId: DEVICE_ID,
       isAllowed: true,
-      // Snapshot T042 (aún no en schema productivo; fixture de contrato)
       otaEligibility: snap.otaEligibility,
       otaEligibilityReasons: snap.otaEligibilityReasons,
       otaEligibilityReceivedAt: receivedAt,
@@ -163,12 +157,30 @@ describe('OtaService.deploy eligibility gate (T041 test-first)', () => {
       otaEligibilityReasons: [],
       receivedAtAgeMs: 30_000,
     });
+    randomBytesMock.mockReturnValue(FIXED_ENTROPY);
 
-    await service.deploy(FIRMWARE_ID, DEVICE_ID);
+    const result = await service.deploy(FIRMWARE_ID, DEVICE_ID);
 
     expect(countOtaTriggerPublishes(mockMqtt.publish)).toBe(1);
     expect(mockMqtt.publish.mock.calls[0][0]).toBe(
       `reactor/${DEVICE_ID}/ota/trigger`,
+    );
+    const payload = JSON.parse(mockMqtt.publish.mock.calls[0][1] as string) as {
+      url: string;
+    };
+    expect(payload.url).toBe(
+      `http://localhost:3001/ota/download/${FIXED_ENTROPY_HEX}`,
+    );
+    const createData = mockPrisma.otaDeployment.create.mock.calls[0][0].data;
+    expect(createData.downloadTokenHash).toBe(
+      createHash('sha256').update(FIXED_ENTROPY_HEX).digest('hex'),
+    );
+    expect(result).toEqual(
+      expect.objectContaining({
+        status: 'PENDING',
+        tokenExpiresAt: expect.any(Date),
+        expiresAt: expect.any(String),
+      }),
     );
   });
 
@@ -184,49 +196,70 @@ describe('OtaService.deploy eligibility gate (T041 test-first)', () => {
     expect(countOtaTriggerPublishes(mockMqtt.publish)).toBe(1);
   });
 
-  it('active → GATE_SKIPPED + cero ota/trigger (RED pre-T042)', async () => {
-    await setupWithSnapshot({
-      otaEligibility: 'active',
-      otaEligibilityReasons: ['edge_state_active'],
-      receivedAtAgeMs: 10_000,
-    });
+  async function expectGateSkipped(
+    snap: SnapshotFixture,
+    detail: string,
+  ): Promise<void> {
+    await setupWithSnapshot(snap);
+    randomBytesMock.mockReturnValue(FIXED_ENTROPY);
 
-    await service.deploy(FIRMWARE_ID, DEVICE_ID);
+    const result = await service.deploy(FIRMWARE_ID, DEVICE_ID);
 
     expect(countOtaTriggerPublishes(mockMqtt.publish)).toBe(0);
-    const outcome = resolveDeploymentOutcome(mockPrisma);
-    expect(outcome.status).toBe(OTA_STATUS_GATE_SKIPPED);
-    // detail: campo canónico OtaDeployment.detail — razón estable T014
-    expect(outcome.detail).toBe('edge_state_active');
+    expect(mockMqtt.publish).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      deploymentId: DEPLOYMENT_ID,
+      updateId: UPDATE_ID,
+      firmwareVersion: '1.0.3',
+      deviceId: DEVICE_ID,
+      status: OTA_STATUS_GATE_SKIPPED,
+      detail,
+    });
+    expect(result).not.toHaveProperty('tokenExpiresAt');
+    expect(result).not.toHaveProperty('expiresAt');
+    expect(result).not.toHaveProperty('deployedAt');
+
+    const createData = mockPrisma.otaDeployment.create.mock.calls[0][0].data;
+    expect(createData.status).toBe(OTA_STATUS_GATE_SKIPPED);
+    expect(createData.detail).toBe(detail);
+    expect(createData.tokenExpiresAt).toEqual(FIXED_NOW);
+    // Skip: entropy cruda en downloadTokenHash — NO sha256(plainToken).
+    expect(createData.downloadTokenHash).toBe(FIXED_ENTROPY_HEX);
+    expect(createData.downloadTokenHash).not.toBe(
+      createHash('sha256').update(FIXED_ENTROPY_HEX).digest('hex'),
+    );
+  }
+
+  it('active → GATE_SKIPPED sin plainToken ni expiry de descarga', async () => {
+    await expectGateSkipped(
+      {
+        otaEligibility: 'active',
+        otaEligibilityReasons: ['edge_state_active'],
+        receivedAtAgeMs: 10_000,
+      },
+      'edge_state_active',
+    );
   });
 
-  it('unknown → GATE_SKIPPED + cero ota/trigger (RED pre-T042)', async () => {
-    await setupWithSnapshot({
-      otaEligibility: 'unknown',
-      otaEligibilityReasons: ['edge_state_unknown'],
-      receivedAtAgeMs: 10_000,
-    });
-
-    await service.deploy(FIRMWARE_ID, DEVICE_ID);
-
-    expect(countOtaTriggerPublishes(mockMqtt.publish)).toBe(0);
-    const outcome = resolveDeploymentOutcome(mockPrisma);
-    expect(outcome.status).toBe(OTA_STATUS_GATE_SKIPPED);
-    expect(outcome.detail).toBe('edge_state_unknown');
+  it('unknown → GATE_SKIPPED sin plainToken ni expiry de descarga', async () => {
+    await expectGateSkipped(
+      {
+        otaEligibility: 'unknown',
+        otaEligibilityReasons: ['edge_state_unknown'],
+        receivedAtAgeMs: 10_000,
+      },
+      'edge_state_unknown',
+    );
   });
 
-  it('snapshot stale (>90s) → GATE_SKIPPED + cero ota/trigger (RED pre-T042)', async () => {
-    await setupWithSnapshot({
-      otaEligibility: 'idle',
-      otaEligibilityReasons: [],
-      receivedAtAgeMs: 90_001,
-    });
-
-    await service.deploy(FIRMWARE_ID, DEVICE_ID);
-
-    expect(countOtaTriggerPublishes(mockMqtt.publish)).toBe(0);
-    const outcome = resolveDeploymentOutcome(mockPrisma);
-    expect(outcome.status).toBe(OTA_STATUS_GATE_SKIPPED);
-    expect(outcome.detail).toBe('edge_snapshot_stale');
+  it('snapshot stale (>90s) → GATE_SKIPPED sin plainToken ni expiry de descarga', async () => {
+    await expectGateSkipped(
+      {
+        otaEligibility: 'idle',
+        otaEligibilityReasons: [],
+        receivedAtAgeMs: 90_001,
+      },
+      'edge_snapshot_stale',
+    );
   });
 });
