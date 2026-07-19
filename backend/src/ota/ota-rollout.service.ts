@@ -17,11 +17,13 @@ import {
   isBlockingDeployStatus,
   isWaveSuccessful,
   maxInFlightForWave,
+  membershipOccupiesInFlightSlot,
   nextControlAfterCancel,
   nextControlAfterPause,
   nextControlAfterResume,
   nextControlAfterUnblock,
   requireNonEmptyTenantId,
+  summarizeWaveCohortCounts,
   type OtaRolloutControlStatus,
 } from './ota-rollout.policy';
 
@@ -154,7 +156,22 @@ export class OtaRolloutService {
     if (!rollout) {
       throw new NotFoundException('Rollout no encontrado');
     }
-    return rollout;
+    const currentWaveMembers = rollout.memberships.filter(
+      (m) => m.wave === rollout.currentWave,
+    );
+    const memberRows = currentWaveMembers.map((m) => ({
+      excluded: m.excluded,
+      dispatchState: m.dispatchState,
+      deployStatus: m.deployment?.status ?? null,
+    }));
+    const waveCohortCounts = summarizeWaveCohortCounts(memberRows);
+    const inFlightCount = memberRows.filter((m) =>
+      membershipOccupiesInFlightSlot({
+        dispatchState: m.dispatchState,
+        deployStatus: m.deployStatus,
+      }),
+    ).length;
+    return { ...rollout, waveCohortCounts, inFlightCount };
   }
 
   /**

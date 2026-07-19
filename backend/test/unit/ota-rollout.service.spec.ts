@@ -211,5 +211,80 @@ describe('OtaRolloutService (T051 fixes)', () => {
         BadRequestException,
       );
     });
+
+    it('pause in-flight: solo cambia control; no toca deployments (T053)', async () => {
+      tx.$queryRaw.mockResolvedValue([
+        {
+          id: 'r1',
+          status: OtaRolloutStatus.RUNNING,
+          current_wave: OtaRolloutWave.W0,
+          tenant_id: 't1',
+        },
+      ]);
+      tx.otaRollout.update.mockResolvedValue({
+        id: 'r1',
+        status: OtaRolloutStatus.PAUSED,
+      });
+      await expect(service.pause('r1')).resolves.toMatchObject({
+        status: OtaRolloutStatus.PAUSED,
+      });
+      expect(tx.otaRollout.update).toHaveBeenCalledWith({
+        where: { id: 'r1' },
+        data: { status: OtaRolloutStatus.PAUSED },
+      });
+      expect(Object.keys(tx).some((k) => k.includes('Deployment'))).toBe(false);
+    });
+
+    it('resume PAUSED → RUNNING (T053)', async () => {
+      tx.$queryRaw.mockResolvedValue([
+        {
+          id: 'r1',
+          status: OtaRolloutStatus.PAUSED,
+          current_wave: OtaRolloutWave.W0,
+          tenant_id: 't1',
+        },
+      ]);
+      tx.otaRollout.update.mockResolvedValue({
+        id: 'r1',
+        status: OtaRolloutStatus.RUNNING,
+      });
+      await expect(service.resume('r1')).resolves.toMatchObject({
+        status: OtaRolloutStatus.RUNNING,
+      });
+    });
+  });
+
+  describe('get observabilidad (T054)', () => {
+    it('incluye waveCohortCounts + inFlightCount', async () => {
+      prisma.otaRollout.findUnique.mockResolvedValue({
+        id: 'r1',
+        currentWave: OtaRolloutWave.W0,
+        memberships: [
+          {
+            wave: OtaRolloutWave.W0,
+            excluded: false,
+            dispatchState: 'PUBLISHED',
+            deployment: { id: 'd1', status: 'CONFIRMED', updateId: 'u1' },
+          },
+          {
+            wave: OtaRolloutWave.W0,
+            excluded: false,
+            dispatchState: 'CLAIMED',
+            deployment: { id: 'd2', status: 'PENDING', updateId: 'u2' },
+          },
+          {
+            wave: OtaRolloutWave.W1,
+            excluded: false,
+            dispatchState: 'PENDING',
+            deployment: null,
+          },
+        ],
+      });
+      const r = await service.get('r1');
+      expect(r.waveCohortCounts).toEqual(
+        expect.objectContaining({ confirmed: 1, inFlight: 1 }),
+      );
+      expect(r.inFlightCount).toBe(1);
+    });
   });
 });

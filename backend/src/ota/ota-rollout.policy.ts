@@ -233,3 +233,79 @@ export function requireNonEmptyTenantId(tenantId: string | null | undefined): st
   }
   return String(tenantId).trim();
 }
+
+/** T054 — Contadores de cohorte/wave (sin secretos). */
+export type WaveCohortCounts = {
+  confirmed: number;
+  gateSkipped: number;
+  timedOut: number;
+  rolledBack: number;
+  failed: number;
+  inFlight: number;
+  pendingDispatch: number;
+  other: number;
+};
+
+/**
+ * Resume memberships de una wave (o cohorte completa).
+ * `GATE_SKIPPED` no suma a confirmed ni a inFlight.
+ * Slot CLAIMED cuenta como inFlight aunque deploy aún PENDING.
+ */
+export function summarizeWaveCohortCounts(
+  members: Array<{
+    excluded?: boolean;
+    dispatchState?: string | null;
+    deployStatus?: string | null;
+  }>,
+): WaveCohortCounts {
+  const counts: WaveCohortCounts = {
+    confirmed: 0,
+    gateSkipped: 0,
+    timedOut: 0,
+    rolledBack: 0,
+    failed: 0,
+    inFlight: 0,
+    pendingDispatch: 0,
+    other: 0,
+  };
+  for (const m of members) {
+    if (m.excluded) {
+      continue;
+    }
+    const status = m.deployStatus ?? null;
+    const dispatch = m.dispatchState ?? null;
+    if (membershipOccupiesInFlightSlot({
+      dispatchState: dispatch ?? 'PENDING',
+      deployStatus: status,
+    })) {
+      counts.inFlight += 1;
+      continue;
+    }
+    if (dispatch === 'PENDING' && status == null) {
+      counts.pendingDispatch += 1;
+      continue;
+    }
+    switch (status) {
+      case 'CONFIRMED':
+      case 'SUCCESS':
+        counts.confirmed += 1;
+        break;
+      case 'GATE_SKIPPED':
+        counts.gateSkipped += 1;
+        break;
+      case 'TIMED_OUT':
+        counts.timedOut += 1;
+        break;
+      case 'ROLLED_BACK':
+        counts.rolledBack += 1;
+        break;
+      case 'FAILED':
+        counts.failed += 1;
+        break;
+      default:
+        counts.other += 1;
+        break;
+    }
+  }
+  return counts;
+}

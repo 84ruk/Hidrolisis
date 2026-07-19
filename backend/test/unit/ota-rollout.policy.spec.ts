@@ -16,6 +16,7 @@ import {
   nextControlAfterResume,
   nextControlAfterUnblock,
   requireNonEmptyTenantId,
+  summarizeWaveCohortCounts,
 } from '../../src/ota/ota-rollout.policy';
 
 describe('ota-rollout.policy (T051)', () => {
@@ -116,6 +117,30 @@ describe('ota-rollout.policy (T051)', () => {
       expect(
         isWaveSuccessful([{ excluded: false, deployStatus: null }]),
       ).toBe(false);
+    });
+
+    it('summarizeWaveCohortCounts: in-flight / skip / terminal (T054)', () => {
+      const c = summarizeWaveCohortCounts([
+        { dispatchState: 'CLAIMED', deployStatus: 'PENDING' },
+        { dispatchState: 'PUBLISHED', deployStatus: 'DOWNLOADING' },
+        { dispatchState: 'PUBLISHED', deployStatus: 'CONFIRMED' },
+        { dispatchState: 'SKIPPED', deployStatus: 'GATE_SKIPPED' },
+        { dispatchState: 'PUBLISHED', deployStatus: 'TIMED_OUT' },
+        { dispatchState: 'PUBLISHED', deployStatus: 'FAILED' },
+        { dispatchState: 'PUBLISHED', deployStatus: 'ROLLED_BACK' },
+        { dispatchState: 'PENDING', deployStatus: null },
+        { excluded: true, dispatchState: 'PENDING', deployStatus: null },
+      ]);
+      expect(c).toEqual({
+        confirmed: 1,
+        gateSkipped: 1,
+        timedOut: 1,
+        rolledBack: 1,
+        failed: 1,
+        inFlight: 2,
+        pendingDispatch: 1,
+        other: 0,
+      });
     });
   });
 

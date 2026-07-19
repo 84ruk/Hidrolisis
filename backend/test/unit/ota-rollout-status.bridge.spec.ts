@@ -65,6 +65,72 @@ describe('OtaRolloutStatusBridge (T052 durable)', () => {
     );
   });
 
+  it.each([
+    OtaDeployStatus.TIMED_OUT,
+    OtaDeployStatus.ROLLED_BACK,
+  ] as const)('%s → BLOCKED (T053)', async (status) => {
+    prisma.otaDeployment.findUnique.mockResolvedValue({
+      id: 'dep',
+      rolloutId: 'r1',
+      status,
+      rolloutBridgeAppliedAt: null,
+    });
+    tx.otaDeployment.updateMany.mockResolvedValue({ count: 1 });
+    tx.otaRollout.updateMany.mockResolvedValue({ count: 1 });
+
+    await bridge.onDeploymentOutcome({
+      deploymentId: 'dep',
+      updateId: 'u',
+      status,
+    });
+
+    expect(tx.otaRollout.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: OtaRolloutStatus.BLOCKED,
+          blockedReason: `deployment_${String(status).toLowerCase()}`,
+        }),
+      }),
+    );
+  });
+
+  it('GATE_SKIPPED → membership SKIPPED; no BLOCKED (T053)', async () => {
+    prisma.otaDeployment.findUnique.mockResolvedValue({
+      id: 'dep',
+      rolloutId: 'r1',
+      status: OtaDeployStatus.GATE_SKIPPED,
+      rolloutBridgeAppliedAt: null,
+    });
+
+    await bridge.onDeploymentOutcome({
+      deploymentId: 'dep',
+      updateId: 'u',
+      status: OtaDeployStatus.GATE_SKIPPED,
+    });
+
+    expect(tx.otaRolloutMembership.updateMany).toHaveBeenCalled();
+    expect(tx.otaRollout.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('CONFIRMED → stamp bridge; no BLOCKED (T053)', async () => {
+    prisma.otaDeployment.findUnique.mockResolvedValue({
+      id: 'dep',
+      rolloutId: 'r1',
+      status: OtaDeployStatus.CONFIRMED,
+      rolloutBridgeAppliedAt: null,
+    });
+    prisma.otaDeployment.updateMany.mockResolvedValue({ count: 1 });
+
+    await bridge.onDeploymentOutcome({
+      deploymentId: 'dep',
+      updateId: 'u',
+      status: OtaDeployStatus.CONFIRMED,
+    });
+
+    expect(prisma.otaDeployment.updateMany).toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('idempotente si bridgeAppliedAt ya set', async () => {
     prisma.otaDeployment.findUnique.mockResolvedValue({
       id: 'dep',

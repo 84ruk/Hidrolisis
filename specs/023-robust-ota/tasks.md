@@ -214,22 +214,23 @@
   - **Hecho (2026-07-19):** `OtaRollout`/`Membership` + unique parcial RUNNING/tenant; FSM + unblock; create tx tenant+isAllowed; e2e concurrent PASS; audit durable create/start/pause/resume/promote/cancel/unblock (`rolloutId`+`tenantId`+actor; `reason` en unblock); **cero** MQTT fan-out. Wire deploy←membership = T052.
   - **Detenerse si:** se debilitan ACL; exclusión solo en API; triggers masivos; audit con secretos
 
-- [ ] **T052** — Dispatcher canary: membership → deployment → trigger
+- [x] **T052** — Dispatcher canary: membership → deployment → trigger
   - **Gate:** T051 `[x]`; OK humano `T052_DISPATCHER_DESIGN.md` §11 **aprobado**
   - **Impl test-first (2026-07-19):** seams create/publish; outbox claim; bridge post-T047; flag **default false**
-  - **Review riesgos (pendiente activación lab):** `triggerPayloadSealed` AES-GCM nonce único+tag+versión (fail-closed); `SECRETS_AT_REST_KEY` obligatorio en prod (JWT HKDF solo lab); cero exposición sealed/plaintext/unseal en HTTP/audit/logs; create+CLAIMED atómico; expires→FAILED/BLOCKED; bridge durable; maxInFlight CLAIMED∪non-terminal
-  - **Gate lab W0 (aprobación humana):** flag temporal + 1 membership + `maxInFlight=1` + potencia aislada + MQTT/serial; **prohibido W1/W2**
-  - **Pendiente:** OK commit local T052 tras este harden; luego un único W0 lab
+  - **Review riesgos:** `triggerPayloadSealed` AES-GCM; `SECRETS_AT_REST_KEY` obligatorio en prod; create+CLAIMED atómico; bridge durable; maxInFlight CLAIMED∪non-terminal
+  - **W0 lab PASS (2026-07-19):** bitácora + evidencia `lab-runs/2026-07-19-t052-w0-{bitacora,evidence}.*` — updateId único CONFIRMED / FW 1.0.7; outbox PUBLISHED; device ONLINE; flag off; **sin W1/W2**
   - **Detenerse si:** payload en claro; JWT-as-key en prod; huérfanos deployment; W1/W2; secretos en audit/logs/HTTP
 
-- [ ] **T053** — Runbook recovery: `TIMED_OUT` / `ROLLED_BACK` / `FAILED` / `GATE_SKIPPED` / stuck; evidencia de desbloqueo `BLOCKED`; factory **referenciado** (T015)
-  - **Gate:** T052 impl `[x]`
-  - **Contrato:** §4 del artefacto T050 — `versionInt` > floor; sin downgrade remoto
+- [x] **T053** — Runbook recovery: `TIMED_OUT` / `ROLLED_BACK` / `FAILED` / `GATE_SKIPPED` / stuck; evidencia de desbloqueo `BLOCKED`; factory **referenciado** (T015)
+  - **Gate:** T052 `[x]`
+  - **Hecho (2026-07-19):** `T053_RECOVERY_RUNBOOK.md`; tests pause/resume in-flight; claim PAUSED→null; bridge FAILED/TIMED_OUT/ROLLED_BACK/GATE_SKIPPED/CONFIRMED; replay mismo `updateId`
+  - **Contrato:** §4 — `versionInt` > floor; sin downgrade remoto
   - **Detenerse si:** recovery exige Secure Boot burn o downgrade remoto
 
-- [ ] **T054** — Regresión explícita: 021 command path; no diffs Modbus/B-06/021/026
-  - **Gate:** T052 (recomendado tras T053)
-  - **Contrato:** §7 del artefacto T050 — solo tests/verificación
+- [x] **T054** — Regresión explícita: 021 command path; no diffs Modbus/B-06/021/026
+  - **Gate:** T052 + T053
+  - **Hecho (2026-07-19):** `ota-t054-021-regression.spec.ts` (handlers START/STOP/EMERGENCY_STOP; Phase5 sin diffs firmware command); `summarizeWaveCohortCounts` + `get` → `waveCohortCounts`/`inFlightCount`; evidencia W0 `uniqueUpdateIdCount=1`
+  - **Contrato:** §7 — solo tests/verificación; cero diffs 021/026
   - **Detenerse si:** cualquier cambio a 021 o handlers STOP heater/pump
 
 ---

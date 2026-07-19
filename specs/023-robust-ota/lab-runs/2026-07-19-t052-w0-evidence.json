@@ -1,0 +1,48 @@
+{
+  "gate": "T052_W0",
+  "closedAt": "2026-07-19T23:50:00Z",
+  "head": "9e0076e",
+  "outcome": "PASS",
+  "prohibited": ["W1", "W2"],
+  "flagAtClose": {
+    "OTA_ROLLOUT_DISPATCH_ENABLED": false,
+    "backendProcess": "stopped",
+    "envFileHasDispatchOrSecretsKey": false
+  },
+  "rollout": {
+    "id": "cmrsfxc2p0016y5lh403h19z7",
+    "status": "PAUSED",
+    "currentWave": "W0",
+    "maxInFlight": 1,
+    "membershipCount": 1
+  },
+  "membership": {
+    "deviceId": "reactor-001",
+    "wave": "W0",
+    "dispatchState": "PUBLISHED",
+    "triggerPublishedAt": "2026-07-19T23:42:15.932Z"
+  },
+  "deployment": {
+    "id": "cmrsfxcab001gy5lhr6i32z4m",
+    "updateId": "cmrsfxcab001hy5lh2aof6o0f",
+    "status": "CONFIRMED",
+    "detail": "boot_confirmed_local",
+    "hasSealedPayload": true,
+    "sealedLen": 995,
+    "rolloutBridgeAppliedAt": "2026-07-19T23:42:34.936Z",
+    "uniqueUpdateIdCount": 1
+  },
+  "device": {
+    "deviceId": "reactor-001",
+    "status": "ONLINE",
+    "firmwareVersion": "1.0.7",
+    "otaEligibility": "idle",
+    "otaEligibilityReasons": []
+  },
+  "invariants": {
+    "singleTriggerPublish": true,
+    "secondDispatchNoop": true,
+    "noSecondUpdateId": true,
+    "bridgeApplied": true
+  }
+}
