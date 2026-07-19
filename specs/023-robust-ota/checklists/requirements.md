@@ -40,7 +40,8 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [x] CHK026 Healthcheck local (safe I/O, NVS, watchdog cycles) ≠ Wi‑Fi/MQTT; `timed_out` ≠ rollback
 - [x] CHK027 `ConfirmedOtaState` (versionInt compilado, updateId, imageSha256) + brownout recovery documentado
 - [x] CHK028 Rollback: “habilitado en SDK usado; pendiente prueba S3 no productivo” (no “confirmado en campo”)
-- [ ] CHK029 Vector golden verificado en mbedTLS lab (Node OK en generación TEST-ONLY)
+- [x] CHK029 Vector golden verificado en mbedTLS host/native (023-B1a; Node verify-only)
+- [x] CHK030a Orden boot-confirmation: health → local confirm → remote (023-B1a; sin flash)
 ## Anti-rollback y boot
 
 - [x] CHK030 Rechazo de versionInt no estrictamente superior (también recovery en 023-A)

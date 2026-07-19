@@ -31,3 +31,7 @@ Thumbs.db
 !specs/**/*.md
 
 CLAUDE.md
+
+# Fixtures OTA locales (clave privada de prueba — nunca versionar)
+firmware/test/fixtures/local/
+**/*.ota-test-private.pem
