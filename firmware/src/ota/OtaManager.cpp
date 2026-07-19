@@ -5,6 +5,7 @@
 #include <WiFiClientSecure.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
+#include <esp_app_format.h>
 #include <mbedtls/sha256.h>
 
 // ─── Constantes ───────────────────────────────────────────────────────────────
@@ -28,6 +29,26 @@ static const char* otaImgStateName(esp_ota_img_states_t state) {
         case ESP_OTA_IMG_UNDEFINED:       return "UNDEFINED";
         default:                          return "UNKNOWN";
     }
+}
+
+/** Loguea label + estado OTA de una partición (diagnóstico lab). */
+static void logPartitionOtaState(const char* tag, const esp_partition_t* part) {
+    if (part == nullptr) {
+        LOG_INFO("[OTA] %s=<none> state=UNAVAILABLE\n", tag);
+        return;
+    }
+    const char* label = (part->label[0] != '\0') ? part->label : "(no-label)";
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    const esp_err_t err = esp_ota_get_state_partition(part, &state);
+    if (err != ESP_OK) {
+        LOG_INFO("[OTA] %s=%s addr=0x%08lx state=READ_FAIL err=%d\n",
+                 tag, label, static_cast<unsigned long>(part->address),
+                 static_cast<int>(err));
+        return;
+    }
+    LOG_INFO("[OTA] %s=%s addr=0x%08lx state=%s (raw=0x%lx)\n",
+             tag, label, static_cast<unsigned long>(part->address),
+             otaImgStateName(state), static_cast<unsigned long>(state));
 }
 
 bool OtaManager::isRunningImagePendingVerify() {
@@ -97,6 +118,80 @@ void OtaManager::markInvalidAndRollbackAndReboot() {
     LOG_INFO("[OTA] mark_app_invalid_rollback_and_reboot falló (%d) — esp_restart\n",
              static_cast<int>(err));
     esp_restart();
+}
+
+bool OtaManager::candidateInactiveOtaPartitionAndReboot() {
+    if (isRunningImagePendingVerify()) {
+        LOG_INFO("[OTA] LAB candidata rechazada — running aún PENDING_VERIFY\n");
+        return false;
+    }
+
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if (running == nullptr) {
+        LOG_INFO("[OTA] LAB candidata rechazada — sin partición running\n");
+        return false;
+    }
+
+    // Misma selección que usaría una OTA en vuelo: el slot inactivo.
+    const esp_partition_t* target = esp_ota_get_next_update_partition(nullptr);
+    if (target == nullptr) {
+        LOG_INFO("[OTA] LAB candidata rechazada — sin slot OTA inactivo\n");
+        return false;
+    }
+    if (target->address == running->address) {
+        LOG_INFO("[OTA] LAB candidata rechazada — next_update == running (%s)\n",
+                 running->label);
+        return false;
+    }
+
+    esp_app_desc_t desc;
+    const esp_err_t descErr = esp_ota_get_partition_description(target, &desc);
+    if (descErr != ESP_OK) {
+        LOG_INFO("[OTA] LAB candidata rechazada — imagen inválida/ausente en %s (err=%d). "
+                 "Escriba el .bin al slot inactivo antes de candidatar.\n",
+                 target->label, static_cast<int>(descErr));
+        return false;
+    }
+
+    LOG_INFO("[OTA] LAB candidata: running=%s → target=%s app_desc.ver=%s — "
+             "esp_ota_set_boot_partition (espera NEW→PENDING_VERIFY)\n",
+             running->label, target->label, desc.version);
+#if defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+    LOG_INFO("[OTA] LAB app-build: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1 "
+             "(bootloader en flash puede diferir)\n");
+#else
+    LOG_INFO("[OTA] LAB app-build: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE unset/0 "
+             "→ set_boot escribirá UNDEFINED, no NEW\n");
+#endif
+
+    logPartitionOtaState("pre_set target", target);
+
+    const esp_err_t setErr = esp_ota_set_boot_partition(target);
+    if (setErr != ESP_OK) {
+        LOG_INFO("[OTA] LAB candidata falló set_boot (%d)\n", static_cast<int>(setErr));
+        return false;
+    }
+
+    // Diagnóstico crítico: si rollback ON en la API de app, aquí debe verse NEW.
+    logPartitionOtaState("post_set target", target);
+    logPartitionOtaState("post_set running", running);
+    LOG_INFO("[OTA] LAB candidata OK target=%s — reiniciando en 200ms "
+             "(boot debe promover NEW→PENDING_VERIFY)\n",
+             target->label);
+    Serial.flush();
+    delay(200);
+    esp_restart();  // no retorna
+    return true;
+}
+
+void OtaManager::logOtaSlotStates() {
+    logPartitionOtaState("running", esp_ota_get_running_partition());
+    logPartitionOtaState("next_update", esp_ota_get_next_update_partition(nullptr));
+#if defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+    LOG_INFO("[OTA] LAB app-build: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1\n");
+#else
+    LOG_INFO("[OTA] LAB app-build: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE unset/0\n");
+#endif
 }
 
 // ─── handleTrigger ────────────────────────────────────────────────────────────

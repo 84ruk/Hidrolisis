@@ -1,10 +1,18 @@
 # Protocolo de laboratorio 023‑B1c — rollback OTA en ESP32‑S3
 
-**Estado:** fixture de laboratorio listo para corrida humana.
+**Estado:** candidatura in-device (`LAB_OTA_CANDIDATE`) + `verifyRollbackLater()` diferido (Arduino).
 **No** declara rollback habilitado en campo hasta `PASS_ROLLBACK` con evidencias.
 **Prohibido:** MQTT, ruta `Update.*`, Waveshare con cargas en relés (terminales desconectadas OK).
 
 Referencia Espressif: [App rollback](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/ota.html#app-rollback).
+
+---
+
+## Arduino: diferir auto-confirm (`verifyRollbackLater`)
+
+El core Arduino (`initArduino`) confirma `PENDING_VERIFY` **antes** de `setup()` si `verifyRollbackLater()` es `false` (default). Eso hacía ver `post_set=NEW` y luego boot `VALID` sin health B1b — **falso** `INCONCLUSIVE` de bootloader.
+
+Este firmware overridea `verifyRollbackLater()` → `true` en `firmware/src/ota/OtaArduinoRollbackDefer.cpp`. Gate de lab: el **primer** `[OTA] running=…` en `setup` debe mostrar `PENDING_VERIFY`.
 
 ---
 
@@ -28,6 +36,15 @@ Referencia Espressif: [App rollback](https://docs.espressif.com/projects/esp-idf
 
 Guard: `OTA_LAB_FORCE_HEALTH_FAIL` + `BUILD_ENV_DEV`/`PROD` → `#error`.
 
+Comandos serial (builds **no** `prod`):
+
+| Cmd | Efecto |
+|-----|--------|
+| `LAB_OTA_STATUS` | Imprime `[OTA] running=… state=…` |
+| `LAB_OTA_SLOTS` | Estado de `running` + `next_update` + flag rollback del app-build |
+| `LAB_OTA_CANDIDATE` | `esp_ota_set_boot_partition` + log `post_set` + reboot |
+| `LAB_OTA_HELP` | Ayuda breve |
+
 ---
 
 ## Capacidad de flash (obligatorio primero)
@@ -36,7 +53,6 @@ Guard: `OTA_LAB_FORCE_HEALTH_FAIL` + `BUILD_ENV_DEV`/`PROD` → `#error`.
 
 ```bash
 ./firmware/scripts/lab-ota-rollback.sh flash-id --port <PORT>
-# o: esptool.py --chip esp32s3 --port <PORT> flash_id
 ```
 
 2. Anotar tamaño real (`Detected flash size: NMB`).
@@ -45,36 +61,32 @@ Guard: `OTA_LAB_FORCE_HEALTH_FAIL` + `BUILD_ENV_DEV`/`PROD` → `#error`.
 
 ---
 
-## Calificación explícita de A (antes de instalar B)
+## Por qué no `otatool switch`
 
-Un `pio upload` USB **no** implica `VALID`. Bitácora mínima:
+`otatool.py switch_ota_partition` solo reescribe `ota_seq` (+ CRC). **No** llama a `esp_ota_set_boot_partition`, por lo que **no** escribe `ESP_OTA_IMG_NEW`.
 
-```text
-A escrita en ota_0
-→ A seleccionada como candidata (p. ej. hipótesis otatool switch → NEW)
-→ boot A en PENDING_VERIFY   ← verificar por serial: state=PENDING_VERIFY
-→ health OK
-→ A confirma localmente      ← "Boot local confirmado"
-→ verificar A = VALID        ← logRunningImageIdentity: state=VALID
-```
+Resultado observado en banco: cambia `app0`↔`app1` pero `state=UNDEFINED` → **no** sirve para calificar rollback.
 
-Solo entonces está permitido instalar B.
-
-Si tras el switch A **no** aparece `PENDING_VERIFY` → registrar `INCONCLUSIVE_TOOLCHAIN` (o abortar calificación); **no** instalar B asumiendo rollback.
+Usar `otatool` solo para **escribir** el `.bin` en el slot inactivo (`write_ota_partition`).
 
 ---
 
-## Hipótesis `otatool switch_ota_partition`
+## Calificación explícita de A (antes de instalar B)
 
-La documentación IDF indica que `esp_ota_set_boot_partition()` deja la app en `NEW` (con rollback habilitado) y el bootloader la pasa a `PENDING_VERIFY` en el primer boot.
+Un `pio upload` USB **no** implica `VALID` ni `PENDING_VERIFY`.
 
-En este repo, `otatool.py` **no** viene empaquetado en Arduino-ESP32 PlatformIO; puede requerir checkout ESP-IDF (`$IDF_PATH/components/app_update/otatool.py`).
+```text
+1. (Recomendado) erase-otadata — limpia otadata sucio por switches previos
+2. Flash A (dev) con OtaArduinoRollbackDefer (verifyRollbackLater=true)
+3. Escribir el mismo A.bin en el slot inactivo (otatool write_ota_partition)
+4. Serial: LAB_OTA_CANDIDATE
+   → mirar post_set target=… state=NEW   ← si no es NEW, abortar diagnóstico
+5. Boot A: primer [OTA] running=… state=PENDING_VERIFY  ← sin defer Arduino se veía VALID
+6. Health OK → confirm local (“Boot local confirmado”)
+7. LAB_OTA_STATUS / LAB_OTA_SLOTS        ← state=VALID
+```
 
-**Tratar `switch_ota_partition` como hipótesis de laboratorio**, no como garantía de `NEW`.
-Antes de concluir cualquier resultado: verificar estado real por:
-
-- Serial: `[OTA] running=… state=…`
-- y/o lectura de `otadata` con la herramienta del toolchain disponible ese día
+Gate: si `post_set` ≠ `NEW` o tras boot ≠ `PENDING_VERIFY` (con defer flasheado) → `INCONCLUSIVE_TOOLCHAIN`; **no** instalar B.
 
 ---
 
@@ -82,25 +94,22 @@ Antes de concluir cualquier resultado: verificar estado real por:
 
 Script: `firmware/scripts/lab-ota-rollback.sh` (pide `yes` antes de puerto/escritura).
 
-1. DUT S3 lab, relés **sin carga** / terminales desconectadas.
-2. `flash-id` → tamaño real.
-3. `backup` del tamaño exacto + SHA-256.
-4. Construir A: `pio run -e dev`.
-5. Escribir A en `ota_0` (upload o write_flash) — confirmación humana.
-6. Ciclo de calificación A → `VALID` (arriba).
-7. Construir B: `pio run -e lab_ota_health_fail` (verificar que `dev`/`prod` con el flag fallan de compilar).
-8. Escribir B en slot **inactivo**; candidatar boot (hipótesis otatool) — confirmación humana.
-9. Verificar serial: B `PENDING_VERIFY` + `LAB_IMAGE=health_fail` + `Health FAIL` + invalid+reboot.
-10. Verificar A `VALID` de nuevo.
-11. Clasificar resultado; archivar logs. Restaurar backup si abort.
+1. `flash-id` → tamaño real.
+2. `backup` del tamaño exacto + SHA-256.
+3. Construir A: `pio run -e dev` (+ upload).
+4. `erase-otadata` (recomendado tras switches previos).
+5. Re-upload A si el boot quedó ambiguo; escribir A.bin en slot inactivo.
+6. `candidate-serial` — capturar `post_set target=NEW`.
+7. Verificar boot `PENDING_VERIFY` → confirm → `VALID`.
+8. Construir B: `pio run -e lab_ota_health_fail`.
+9. Escribir B en slot inactivo; `LAB_OTA_CANDIDATE` desde A.
+10. Serial: B `PENDING_VERIFY` + health FAIL + rollback a A `VALID`.
+11. Clasificar; archivar logs. Restore backup si abort.
 
 ---
 
 ## Evidencias
 
-- `flash_id` (tamaño), SHA backup, SHA A.bin / B.bin, commit SHA
 - Log serial calificación A (`PENDING_VERIFY` → confirm → `VALID`)
-- Log ciclo B → A
-- Resultado de la tabla (`PASS_ROLLBACK` / …)
-
-CHK076 del checklist solo tras `PASS_ROLLBACK` revisado por humano.
+- Log serial B (`PENDING_VERIFY` → fail → A `VALID`)
+- SHA backup; no afirmar campo sin `PASS_ROLLBACK`

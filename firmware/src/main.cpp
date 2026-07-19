@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
+#include <cstring>
 #include "config.h"
 #include "safety_limits.h"
 #include "sensors/TemperatureSensor.h"
@@ -432,11 +433,66 @@ void setup() {
 
     LOG_INFO("[OK] Setup completo\n");
     Serial.println("[BOOT] 9 setup complete");
+#if !defined(BUILD_ENV_PROD)
+    Serial.println("[OTA] LAB serial: LAB_OTA_STATUS | LAB_OTA_SLOTS | LAB_OTA_CANDIDATE | LAB_OTA_HELP");
+    Serial.println("[OTA] LAB: verifyRollbackLater=deferred");
+#endif
     delay(200);
 }
 
+#if !defined(BUILD_ENV_PROD)
+/**
+ * Comandos serial de laboratorio 023-B1c (no disponibles en prod).
+ * Candidatura usa esp_ota_set_boot_partition — no otatool switch.
+ */
+static void pollLabOtaSerialCommands() {
+    static char buf[64];
+    static size_t len = 0;
+
+    while (Serial.available() > 0) {
+        const int c = Serial.read();
+        if (c < 0) {
+            break;
+        }
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '\n') {
+            buf[len] = '\0';
+            if (len > 0) {
+                if (strcmp(buf, "LAB_OTA_HELP") == 0) {
+                    Serial.println("[OTA] LAB cmds: LAB_OTA_STATUS | LAB_OTA_SLOTS | "
+                                   "LAB_OTA_CANDIDATE | LAB_OTA_HELP");
+                    Serial.println("[OTA] LAB: erase otadata (host) → write inactivo → "
+                                   "LAB_OTA_CANDIDATE; post_set debe ser NEW");
+                } else if (strcmp(buf, "LAB_OTA_STATUS") == 0) {
+                    OtaManager::logRunningImageIdentity();
+                } else if (strcmp(buf, "LAB_OTA_SLOTS") == 0) {
+                    OtaManager::logOtaSlotStates();
+                } else if (strcmp(buf, "LAB_OTA_CANDIDATE") == 0) {
+                    Serial.println("[OTA] LAB: candidata slot inactivo…");
+                    (void)OtaManager::candidateInactiveOtaPartitionAndReboot();
+                } else {
+                    Serial.printf("[OTA] LAB cmd desconocido: %s\n", buf);
+                }
+            }
+            len = 0;
+            continue;
+        }
+        if (len + 1 < sizeof(buf)) {
+            buf[len++] = static_cast<char>(c);
+        } else {
+            len = 0;  // overflow → descartar línea
+        }
+    }
+}
+#endif
+
 // ─── Loop ─────────────────────────────────────────────────────────────────────
 void loop() {
+#if !defined(BUILD_ENV_PROD)
+    pollLabOtaSerialCommands();
+#endif
     mqtt.loop();
 
     // ── Reconexión tras rotación de credenciales (F4-B) ───────────────────────

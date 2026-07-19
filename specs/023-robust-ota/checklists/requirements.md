@@ -86,9 +86,10 @@ Leyenda: `[x]` = satisfecho en el artefacto documental | `[ ]` = pendiente de 02
 - [ ] CHK073 Timeouts: propuestas 15/15; frescura pendiente de cadencia medida; HTTP = inactivity
 - [ ] CHK074 Fuente autoritativa idle edge congelada
 - [ ] CHK075 Verify mbedTLS del vector golden en lab
-- [ ] CHK076 Prueba controlada rollback en ESP32-S3 no productivo
-- [x] CHK076a Protocolo B1c + env lab_ota_health_fail + telemetría slot/estado (fixture; PASS pendiente)
+- [x] CHK076 Prueba controlada rollback en ESP32-S3 no productivo
+- [x] CHK076a Protocolo B1c + env lab_ota_health_fail + telemetría slot/estado
 - [x] CHK076b Clasificación PASS_ROLLBACK / INCONCLUSIVE_TOOLCHAIN / FAIL_ROLLBACK / ABORT_RECOVERED
+- [x] CHK076c `verifyRollbackLater()`=true (OtaArduinoRollbackDefer); lab 2026-07-19 PASS_ROLLBACK
 
 ## Criterio 023-A documental
 

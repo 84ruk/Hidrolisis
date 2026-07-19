@@ -85,6 +85,26 @@ public:
      */
     static void markInvalidAndRollbackAndReboot();
 
+    /**
+     * Laboratorio 023-B1c: candidata el slot OTA inactivo vía
+     * esp_ota_set_boot_partition() (escribe NEW si rollback ON) y reinicia.
+     *
+     * No usa otatool switch ni MQTT/Update. Fail-closed si:
+     *   - no hay partición inactiva / imagen inválida en el slot destino,
+     *   - la imagen en ejecución está en PENDING_VERIFY,
+     *   - set_boot falla.
+     *
+     * Tras set_boot exitoso loguea el estado del target (espera NEW) antes del reboot.
+     *
+     * @return false si no candidató (no reinicia). true no se observa (reinicia).
+     */
+    static bool candidateInactiveOtaPartitionAndReboot();
+
+    /**
+     * Laboratorio: loguea estado OTA de running + next_update (slots).
+     */
+    static void logOtaSlotStates();
+
 private:
     MqttManager* _mqtt = nullptr;
 

@@ -39,14 +39,16 @@ Este ADR congela decisiones de **023-B1 documental** (crypto + canónico + boot 
 
 **Redacción normativa:**
 
-> El rollback OTA dual está **habilitado en el SDK Arduino ESP32-S3 actualmente usado** por este repo (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` en el package PlatformIO inspeccionado). Las particiones `min_spiffs` (`ota_0`/`ota_1`/`otadata`) permiten actualización en el slot inactivo.
+> El rollback OTA dual está **habilitado en el SDK Arduino ESP32-S3 actualmente usado** por este repo (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` / `CONFIG_APP_ROLLBACK_ENABLE` en el package PlatformIO inspeccionado). Las particiones `min_spiffs` (`ota_0`/`ota_1`/`otadata`) permiten actualización en el slot inactivo.
 > Esto es **evidencia fuerte de configuración del toolchain**, **no** prueba de banco.
 > **Pendiente:** prueba controlada en un **ESP32-S3 no productivo** (nuevo firmware en `PENDING_VERIFY` → omitir `markBootValid` → reboot → observar rollback al slot previo).
 > **No** afirmar “rollback confirmado en campo/planta”.
 
 El `-DBOOTLOADER_APP_ROLLBACK_ENABLE=1` de `platformio.ini` **no** es la fuente de verdad; no debe usarse como prueba.
 
-**Obligatorio en impl futura:** mover `markBootValid()` **fuera** del arranque temprano; solo tras healthcheck local (§5). Con rollback ON, si la app no confirma, el siguiente reinicio provoca rollback (modelo oficial `ESP_OTA_IMG_PENDING_VERIFY`).
+**Arduino-ESP32 (obligatorio en este stack):** el core llama `esp_ota_mark_app_valid_cancel_rollback()` en `initArduino()` si la imagen está en `PENDING_VERIFY` y `verifyRollbackLater()` es `false` (default), vía `verifyOta()` débil que retorna `true`. Eso confirma **antes** de `setup()` y oculta `PENDING_VERIFY` al healthcheck de app. La impl **MUST** override `verifyRollbackLater()` → `true` (ver `firmware/src/ota/OtaArduinoRollbackDefer.cpp`) para diferir la confirmación al path local (health → `markBootValid` / invalid).
+
+**Obligatorio:** `markBootValid()` solo tras healthcheck local (§5), no en arranque temprano del core. Con rollback ON, si la app no confirma, el siguiente reinicio provoca rollback (modelo oficial `ESP_OTA_IMG_PENDING_VERIFY`).
 
 ---
 
