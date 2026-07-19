@@ -9,8 +9,8 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { OtaDeployStatus, Prisma } from '@prisma/client';
-import { createHash, createPublicKey, randomBytes } from 'crypto';
+import { OtaDeployStatus, OtaDispatchState, OtaRolloutStatus, Prisma } from '@prisma/client';
+import { createHash, createPublicKey, randomBytes, randomUUID } from 'crypto';
 import { createReadStream, existsSync } from 'fs';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import { join } from 'path';
@@ -41,9 +41,33 @@ import {
   resolveManifestPrivateKeyPem,
 } from './ota-manifest-private-key';
 import {
+  resolveSecretsAtRestKey,
+  sealSecret,
+  unsealSecret,
+  isSealedSecretBlob,
+  SealedSecretError,
+} from '../common/secrets/sealed-secret';
+import {
+  isManifestExpired,
+  parseOtaTriggerPayloadPlain,
+  type OtaTriggerPayloadPlain,
+} from './ota-trigger-payload';
+import {
   evaluateOtaEligibilityGate,
   type OtaEligibilityValue,
 } from './ota-eligibility-gate';
+import { membershipOccupiesInFlightSlot } from './ota-rollout.policy';
+
+/** Error de dominio: no publicar manifest vencido (recovery → FAILED/BLOCKED). */
+export class ManifestExpiredError extends Error {
+  constructor() {
+    super('manifest_expired');
+    this.name = 'ManifestExpiredError';
+  }
+}
+
+/** Lease de claim (ms). Compartido OtaService↔Dispatcher (sin ciclo de imports). */
+export const OTA_DISPATCH_CLAIM_LEASE_MS = 5 * 60_000;
 
 export type OtaApplyStatusResult =
   | { kind: 'unknown_update' }
@@ -56,6 +80,30 @@ export type OtaApplyStatusResult =
       newStatus: OtaDeployStatus;
       terminal: boolean;
       mapped: string;
+      /** Presente si el deploy pertenece a un rollout (bridge T052). */
+      rolloutId: string | null;
+    };
+
+export type CreateDeploymentForDeviceResult =
+  | {
+      kind: 'gate_skipped';
+      deploymentId: string;
+      updateId: string;
+      firmwareVersion: string;
+      deviceId: string;
+      detail: string;
+      status: typeof OTA_STATUS_GATE_SKIPPED;
+    }
+  | {
+      kind: 'ready';
+      deploymentId: string;
+      updateId: string;
+      firmwareVersion: string;
+      deviceId: string;
+      status: OtaDeployStatus;
+      tokenExpiresAt: Date;
+      deployedAt: Date;
+      expiresAt: string;
     };
 
 @Injectable()
@@ -78,6 +126,8 @@ export class OtaService implements OnModuleInit {
     | 'file_empty'
     | undefined;
   private readonly downloadHostAllowlist: string;
+  private readonly secretsAtRestKey: Buffer;
+  private readonly secretsAtRestSource: 'secrets_at_rest_key' | 'jwt_lab_fallback';
 
   constructor(
     private readonly prisma: PrismaService,
@@ -122,11 +172,18 @@ export class OtaService implements OnModuleInit {
     }
     this.downloadHostAllowlist =
       this.config.get<string>('ota.downloadHostAllowlist') ?? 'localhost,127.0.0.1';
+    const secrets = resolveSecretsAtRestKey({
+      secretsAtRestKey: this.config.get<string>('SECRETS_AT_REST_KEY'),
+      jwtSecret: this.config.get<string>('JWT_SECRET'),
+      nodeEnv: this.config.get<string>('NODE_ENV'),
+    });
+    this.secretsAtRestKey = secrets.key;
+    this.secretsAtRestSource = secrets.source;
   }
 
   onModuleInit(): void {
     this.logger.log(
-      `OTA service listo; timeout remoto=${this.remoteConfirmTimeoutMs}ms; watchdogIntervalHint=${this.confirmWatchdogIntervalMs}ms; manifestKey=${this.manifestPrivateKeySource ?? 'none'}`,
+      `OTA service listo; timeout remoto=${this.remoteConfirmTimeoutMs}ms; watchdogIntervalHint=${this.confirmWatchdogIntervalMs}ms; manifestKey=${this.manifestPrivateKeySource ?? 'none'}; secretsAtRest=${this.secretsAtRestSource}`,
     );
   }
 
@@ -282,28 +339,340 @@ export class OtaService implements OnModuleInit {
   }
 
   // ──────────────────────────────────────────────────────────────────────────────
-  // Deploy
+  // Deploy (T052: create sin MQTT + publish at-least-once)
   // ──────────────────────────────────────────────────────────────────────────────
 
   /**
-   * Crea un deployment OTA para un dispositivo y le envía el trigger MQTT.
-   *
-   * Flujo:
-   *   1. Validar firmware y device existen.
-   *   2. Generar token de descarga (32 bytes hex) y almacenar su SHA256.
-   *   3. Crear registro OtaDeployment.
-   *   4. Publicar trigger MQTT con URL de descarga y SHA256 del binario.
-   *
-   * El token se devuelve al caller solo en esta respuesta — no se puede recuperar después.
+   * Deploy unitario: crea material + publica MQTT.
+   * Rollout canary usa createDeploymentForDevice + publishDeployTrigger por separado.
    */
-  async deploy(firmwareId: string, deviceId: string, actorId?: string) {
+  async deploy(firmwareId: string, deviceId: string, _actorId?: string) {
+    const created = await this.createDeploymentForDevice({
+      firmwareId,
+      deviceId,
+    });
+    if (created.kind === 'gate_skipped') {
+      return {
+        deploymentId: created.deploymentId,
+        updateId: created.updateId,
+        firmwareVersion: created.firmwareVersion,
+        deviceId: created.deviceId,
+        status: created.status,
+        detail: created.detail,
+      };
+    }
+    await this.publishDeployTrigger(created.deploymentId);
+    return {
+      deploymentId: created.deploymentId,
+      updateId: created.updateId,
+      firmwareVersion: created.firmwareVersion,
+      deviceId: created.deviceId,
+      status: created.status,
+      tokenExpiresAt: created.tokenExpiresAt,
+      deployedAt: created.deployedAt,
+      expiresAt: created.expiresAt,
+    };
+  }
+
+  /**
+   * Una sola tx: lock rollout → SKIP LOCKED PENDING → create deployment sellado
+   * + membership CLAIMED/SKIPPED con deploymentId. 0 huérfanos post-commit.
+   * Idempotente si membership ya tiene deploymentId (unique).
+   */
+  async claimNextMembershipAtomic(rolloutId: string): Promise<
+    | null
+    | {
+        kind: 'gate_skipped';
+        membershipId: string;
+        deploymentId: string;
+        updateId: string;
+        deviceId: string;
+        detail: string;
+      }
+    | {
+        kind: 'ready';
+        membershipId: string;
+        deploymentId: string;
+        updateId: string;
+        deviceId: string;
+        claimId: string;
+      }
+  > {
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{
+          status: string;
+          current_wave: string;
+          max_in_flight: number;
+          firmware_id: string;
+        }>
+      >`SELECT status, current_wave, max_in_flight, firmware_id
+        FROM ota_rollouts WHERE id = ${rolloutId} FOR UPDATE`;
+
+      if (locked.length === 0) {
+        return null;
+      }
+      const rollout = locked[0];
+      if (rollout.status !== OtaRolloutStatus.RUNNING) {
+        return null;
+      }
+
+      const members = await tx.otaRolloutMembership.findMany({
+        where: { rolloutId, excluded: false },
+        select: {
+          dispatchState: true,
+          deployment: { select: { status: true } },
+        },
+      });
+      const inFlight = members.filter((r) =>
+        membershipOccupiesInFlightSlot({
+          dispatchState: r.dispatchState,
+          deployStatus: r.deployment?.status ?? null,
+        }),
+      ).length;
+      if (inFlight >= rollout.max_in_flight) {
+        return null;
+      }
+
+      const rows = await tx.$queryRaw<
+        Array<{ id: string; device_id: string }>
+      >`SELECT id, device_id FROM ota_rollout_memberships
+        WHERE rollout_id = ${rolloutId}
+          AND wave = ${rollout.current_wave}::"OtaRolloutWave"
+          AND excluded = false
+          AND dispatch_state = 'PENDING'::"OtaDispatchState"
+        ORDER BY ordinal ASC
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED`;
+
+      if (rows.length === 0) {
+        return null;
+      }
+
+      const membershipId = rows[0].id;
+      const deviceId = rows[0].device_id;
+      const claimId = randomUUID();
+      const now = new Date();
+      const leaseUntil = new Date(now.getTime() + OTA_DISPATCH_CLAIM_LEASE_MS);
+
+      const existing = await tx.otaRolloutMembership.findUnique({
+        where: { id: membershipId },
+        select: {
+          deploymentId: true,
+          claimId: true,
+          deployment: {
+            select: {
+              id: true,
+              updateId: true,
+              status: true,
+              detail: true,
+            },
+          },
+        },
+      });
+
+      if (existing?.deploymentId && existing.deployment) {
+        const d = existing.deployment;
+        if (d.status === OtaDeployStatus.GATE_SKIPPED) {
+          return {
+            kind: 'gate_skipped' as const,
+            membershipId,
+            deploymentId: d.id,
+            updateId: d.updateId,
+            deviceId,
+            detail: d.detail ?? 'gate_skipped',
+          };
+        }
+        return {
+          kind: 'ready' as const,
+          membershipId,
+          deploymentId: d.id,
+          updateId: d.updateId,
+          deviceId,
+          claimId: existing.claimId ?? claimId,
+        };
+      }
+
+      const created = await this.createDeploymentForDeviceWithClient(tx, {
+        firmwareId: rollout.firmware_id,
+        deviceId,
+        rolloutId,
+      });
+
+      if (created.kind === 'gate_skipped') {
+        await tx.otaRolloutMembership.update({
+          where: { id: membershipId },
+          data: {
+            deploymentId: created.deploymentId,
+            dispatchState: OtaDispatchState.SKIPPED,
+            claimId: null,
+            claimedAt: null,
+            claimLeaseUntil: null,
+          },
+        });
+        return {
+          kind: 'gate_skipped' as const,
+          membershipId,
+          deploymentId: created.deploymentId,
+          updateId: created.updateId,
+          deviceId,
+          detail: created.detail,
+        };
+      }
+
+      await tx.otaRolloutMembership.update({
+        where: { id: membershipId },
+        data: {
+          deploymentId: created.deploymentId,
+          dispatchState: OtaDispatchState.CLAIMED,
+          claimId,
+          claimedAt: now,
+          claimLeaseUntil: leaseUntil,
+        },
+      });
+
+      return {
+        kind: 'ready' as const,
+        membershipId,
+        deploymentId: created.deploymentId,
+        updateId: created.updateId,
+        deviceId,
+        claimId,
+      };
+    });
+  }
+
+  /**
+   * Path unitario (sin membership). Rollout usa `claimNextMembershipAtomic`.
+   */
+  async createDeploymentForDevice(opts: {
+    firmwareId: string;
+    deviceId: string;
+    rolloutId?: string;
+  }): Promise<CreateDeploymentForDeviceResult> {
+    return this.createDeploymentForDeviceWithClient(this.prisma, opts);
+  }
+
+  /** @deprecated usar claimNextMembershipAtomic — conservado para tests de enlace. */
+  async createAndClaimMembershipAtomic(opts: {
+    rolloutId: string;
+    membershipId: string;
+    deviceId: string;
+    firmwareId: string;
+    claimId: string;
+    now?: Date;
+  }): Promise<CreateDeploymentForDeviceResult & { claimId: string }> {
+    const now = opts.now ?? new Date();
+    const leaseUntil = new Date(now.getTime() + OTA_DISPATCH_CLAIM_LEASE_MS);
+
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.otaRolloutMembership.findUnique({
+        where: { id: opts.membershipId },
+        select: {
+          id: true,
+          deploymentId: true,
+          dispatchState: true,
+          claimId: true,
+          deployment: {
+            select: {
+              id: true,
+              updateId: true,
+              status: true,
+              detail: true,
+              tokenExpiresAt: true,
+              deployedAt: true,
+              manifestExpiresAt: true,
+              firmware: { select: { version: true } },
+            },
+          },
+        },
+      });
+      if (!existing) {
+        throw new NotFoundException('membership_not_found');
+      }
+
+      if (existing.deploymentId && existing.deployment) {
+        const d = existing.deployment;
+        if (d.status === OtaDeployStatus.GATE_SKIPPED) {
+          return {
+            kind: 'gate_skipped' as const,
+            deploymentId: d.id,
+            updateId: d.updateId,
+            firmwareVersion: d.firmware.version,
+            deviceId: opts.deviceId,
+            detail: d.detail ?? 'gate_skipped',
+            status: OTA_STATUS_GATE_SKIPPED,
+            claimId: existing.claimId ?? opts.claimId,
+          };
+        }
+        return {
+          kind: 'ready' as const,
+          deploymentId: d.id,
+          updateId: d.updateId,
+          firmwareVersion: d.firmware.version,
+          deviceId: opts.deviceId,
+          status: d.status,
+          tokenExpiresAt: d.tokenExpiresAt,
+          deployedAt: d.deployedAt,
+          expiresAt: d.manifestExpiresAt
+            ? d.manifestExpiresAt.toISOString()
+            : '',
+          claimId: existing.claimId ?? opts.claimId,
+        };
+      }
+
+      const created = await this.createDeploymentForDeviceWithClient(tx, {
+        firmwareId: opts.firmwareId,
+        deviceId: opts.deviceId,
+        rolloutId: opts.rolloutId,
+      });
+
+      if (created.kind === 'gate_skipped') {
+        await tx.otaRolloutMembership.update({
+          where: { id: opts.membershipId },
+          data: {
+            deploymentId: created.deploymentId,
+            dispatchState: OtaDispatchState.SKIPPED,
+            claimId: null,
+            claimedAt: null,
+            claimLeaseUntil: null,
+          },
+        });
+        return { ...created, claimId: opts.claimId };
+      }
+
+      await tx.otaRolloutMembership.update({
+        where: { id: opts.membershipId },
+        data: {
+          deploymentId: created.deploymentId,
+          dispatchState: OtaDispatchState.CLAIMED,
+          claimId: opts.claimId,
+          claimedAt: now,
+          claimLeaseUntil: leaseUntil,
+        },
+      });
+
+      return { ...created, claimId: opts.claimId };
+    });
+  }
+
+  private async createDeploymentForDeviceWithClient(
+    db: Prisma.TransactionClient | PrismaService,
+    opts: {
+      firmwareId: string;
+      deviceId: string;
+      rolloutId?: string;
+    },
+  ): Promise<CreateDeploymentForDeviceResult> {
     if (!this.manifestPrivateKeyPem?.trim()) {
       throw new ServiceUnavailableException(
         manifestPrivateKeyConfigMessage(this.manifestPrivateKeyResolveFailure),
       );
     }
 
-    const firmware = await this.prisma.firmwareRelease.findUnique({
+    const { firmwareId, deviceId, rolloutId } = opts;
+
+    const firmware = await db.firmwareRelease.findUnique({
       where: { id: firmwareId },
       select: {
         id: true,
@@ -316,7 +685,7 @@ export class OtaService implements OnModuleInit {
     });
     if (!firmware) throw new NotFoundException(`Firmware ${firmwareId} no encontrado`);
 
-    const device = await this.prisma.device.findUnique({
+    const device = await db.device.findUnique({
       where: { deviceId },
       select: {
         deviceId: true,
@@ -351,18 +720,17 @@ export class OtaService implements OnModuleInit {
     );
 
     if (!gate.allow) {
-      // NOT NULL downloadTokenHash: entropy aleatoria sin preimagen (no canjeable vía /ota/download).
       const unredeemableTokenHash = randomBytes(32).toString('hex');
-      const deployment = await this.prisma.otaDeployment.create({
+      const deployment = await db.otaDeployment.create({
         data: {
           firmwareId,
           deviceId,
           downloadTokenHash: unredeemableTokenHash,
-          // Columna NOT NULL; ya expirada — no hay token plano asociado.
           tokenExpiresAt: now,
           status: OtaDeployStatus.GATE_SKIPPED,
           detail: gate.detail,
           completedAt: now,
+          ...(rolloutId ? { rolloutId } : {}),
         },
         select: {
           id: true,
@@ -377,16 +745,16 @@ export class OtaService implements OnModuleInit {
       );
 
       return {
+        kind: 'gate_skipped',
         deploymentId: deployment.id,
         updateId: deployment.updateId,
         firmwareVersion: firmware.version,
         deviceId,
+        detail: gate.detail ?? 'gate_skipped',
         status: OTA_STATUS_GATE_SKIPPED,
-        detail: gate.detail,
       };
     }
 
-    // Allow: token de descarga canjeable + manifest firmado + MQTT trigger
     const plainToken = randomBytes(32).toString('hex');
     const tokenHash = createHash('sha256').update(plainToken).digest('hex');
     const windowMs = this.manifestWindowMinutes * 60_000;
@@ -395,13 +763,16 @@ export class OtaService implements OnModuleInit {
     const tokenTtlMs = Math.min(this.tokenExpiryMinutes * 60_000, windowMs);
     const tokenExpiresAt = new Date(now.getTime() + tokenTtlMs);
 
-    const deployment = await this.prisma.otaDeployment.create({
+    // create sin sealed primero para tener deployment.id como AAD del seal
+    const deployment = await db.otaDeployment.create({
       data: {
         firmwareId,
         deviceId,
         downloadTokenHash: tokenHash,
         tokenExpiresAt,
         status: OtaDeployStatus.PENDING,
+        manifestExpiresAt: expiresAt,
+        ...(rolloutId ? { rolloutId } : {}),
       },
       select: { id: true, updateId: true, deployedAt: true, tokenExpiresAt: true },
     });
@@ -430,10 +801,9 @@ export class OtaService implements OnModuleInit {
 
     let signature: string;
     try {
-      const signed = signOtaManifest(fields, this.manifestPrivateKeyPem);
+      const signed = signOtaManifest(fields, this.manifestPrivateKeyPem!);
       signature = signed.signature;
-      // Clave válida: roundtrip verify con pubkey derivada (fail-closed).
-      const pubPem = createPublicKey(this.manifestPrivateKeyPem)
+      const pubPem = createPublicKey(this.manifestPrivateKeyPem!)
         .export({ type: 'spki', format: 'pem' })
         .toString();
       if (!verifyOtaManifest(fields, signature, pubPem)) {
@@ -442,7 +812,7 @@ export class OtaService implements OnModuleInit {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'sign failed';
       this.logger.error(`OTA manifest sign failed: ${message}`);
-      await this.prisma.otaDeployment.update({
+      await db.otaDeployment.update({
         where: { id: deployment.id },
         data: {
           status: OtaDeployStatus.FAILED,
@@ -453,7 +823,6 @@ export class OtaService implements OnModuleInit {
       throw new ServiceUnavailableException('No se pudo firmar el manifest OTA');
     }
 
-    // URL/token NO forman parte del material firmado (ADR-B1 §3.3).
     const downloadUrl = `${this.baseUrl}/ota/download/${plainToken}`;
     const requireHttps = process.env.NODE_ENV === 'production';
     if (
@@ -461,7 +830,7 @@ export class OtaService implements OnModuleInit {
         requireHttps,
       })
     ) {
-      await this.prisma.otaDeployment.update({
+      await db.otaDeployment.update({
         where: { id: deployment.id },
         data: {
           status: OtaDeployStatus.FAILED,
@@ -474,21 +843,33 @@ export class OtaService implements OnModuleInit {
       );
     }
 
-    const triggerPayload = JSON.stringify({
+    const plain: OtaTriggerPayloadPlain = {
       ...fields,
       signature,
       url: downloadUrl,
-    });
-    this.mqtt.publish(`reactor/${deviceId}/ota/trigger`, triggerPayload, { qos: 1 });
+    };
+    const sealed = sealSecret(
+      JSON.stringify(plain),
+      this.secretsAtRestKey,
+      deployment.id,
+    );
 
-    // No loguear token ni URL completa con token.
+    await db.otaDeployment.update({
+      where: { id: deployment.id },
+      data: {
+        triggerPayloadSealed: sealed,
+        manifestExpiresAt: expiresAt,
+      },
+    });
+
     this.logger.log(
-      `OTA deploy firmado — firmware v${firmware.version} → device="${deviceId}" updateId="${deployment.updateId}" keyId="${fields.keyId}"`,
+      `OTA deployment ready (sealed, sin MQTT) — firmware v${firmware.version} → device="${deviceId}" updateId="${deployment.updateId}" keyId="${fields.keyId}"`,
     );
 
     return {
+      kind: 'ready',
       deploymentId: deployment.id,
-      updateId:     deployment.updateId,
+      updateId: deployment.updateId,
       firmwareVersion: firmware.version,
       deviceId,
       status: OtaDeployStatus.PENDING,
@@ -496,6 +877,119 @@ export class OtaService implements OnModuleInit {
       deployedAt: deployment.deployedAt,
       expiresAt: fields.expiresAt,
     };
+  }
+
+  /**
+   * Publica el trigger MQTT del deployment existente (unseal → mismo payload).
+   * At-least-once: MAY re-publicar; NEVER rota token/manifest.
+   * Si manifestExpiresAt venció → no publica; marca FAILED (recovery/BLOCKED).
+   */
+  async publishDeployTrigger(deploymentId: string): Promise<{
+    deviceId: string;
+    updateId: string;
+    topic: string;
+  }> {
+    const deployment = await this.prisma.otaDeployment.findUnique({
+      where: { id: deploymentId },
+      select: {
+        id: true,
+        deviceId: true,
+        updateId: true,
+        status: true,
+        triggerPayloadSealed: true,
+        manifestExpiresAt: true,
+        rolloutId: true,
+      },
+    });
+    if (!deployment) {
+      throw new NotFoundException(`Deployment ${deploymentId} no encontrado`);
+    }
+    if (deployment.status === OtaDeployStatus.GATE_SKIPPED) {
+      throw new BadRequestException('gate_skipped_has_no_trigger');
+    }
+    if (
+      !deployment.triggerPayloadSealed ||
+      !isSealedSecretBlob(deployment.triggerPayloadSealed)
+    ) {
+      this.logger.error(
+        `OTA trigger material unavailable — deploymentId="${deployment.id}" reason=missing`,
+      );
+      throw new ServiceUnavailableException('trigger_unavailable');
+    }
+
+    if (
+      deployment.manifestExpiresAt &&
+      deployment.manifestExpiresAt.getTime() <= Date.now()
+    ) {
+      await this.markManifestExpired(deployment.id, deployment.updateId);
+      throw new ManifestExpiredError();
+    }
+
+    let plainJson: string;
+    try {
+      plainJson = unsealSecret(
+        deployment.triggerPayloadSealed,
+        this.secretsAtRestKey,
+        deployment.id,
+      );
+    } catch (err: unknown) {
+      // Fail-closed: nunca loguear sealed, plaintext ni detalle crypto.
+      const reason =
+        err instanceof SealedSecretError ? 'auth_fail' : 'material_fail';
+      this.logger.error(
+        `OTA trigger material unavailable — deploymentId="${deployment.id}" reason=${reason}`,
+      );
+      throw new ServiceUnavailableException('trigger_unavailable');
+    }
+
+    const plain = parseOtaTriggerPayloadPlain(plainJson);
+    if (isManifestExpired(plain.expiresAt)) {
+      await this.markManifestExpired(deployment.id, deployment.updateId);
+      throw new ManifestExpiredError();
+    }
+
+    const topic = `reactor/${deployment.deviceId}/ota/trigger`;
+    this.mqtt.publish(topic, plainJson, { qos: 1 });
+
+    this.logger.log(
+      `OTA trigger published — device="${deployment.deviceId}" updateId="${deployment.updateId}"`,
+    );
+
+    return {
+      deviceId: deployment.deviceId,
+      updateId: deployment.updateId,
+      topic,
+    };
+  }
+
+  /** FAILED + detail manifest_expired; bridge recuperará BLOCKED si hay rollout. */
+  private async markManifestExpired(
+    deploymentId: string,
+    updateId: string,
+  ): Promise<void> {
+    await this.prisma.otaDeployment.updateMany({
+      where: {
+        id: deploymentId,
+        status: {
+          in: [
+            OtaDeployStatus.PENDING,
+            OtaDeployStatus.DOWNLOADING,
+            OtaDeployStatus.VERIFYING,
+            OtaDeployStatus.APPLYING,
+            OtaDeployStatus.PENDING_CONFIRMATION,
+          ],
+        },
+      },
+      data: {
+        status: OtaDeployStatus.FAILED,
+        detail: 'manifest_expired',
+        completedAt: new Date(),
+        rolloutBridgeAppliedAt: null,
+      },
+    });
+    this.logger.warn(
+      `OTA manifest expired — no publish updateId="${updateId}" deployment="${deploymentId}"`,
+    );
   }
 
   // ──────────────────────────────────────────────────────────────────────────────
@@ -572,6 +1066,7 @@ export class OtaService implements OnModuleInit {
         firmwareId: true,
         deviceId: true,
         deployedAt: true,
+        rolloutId: true,
       },
     });
 
@@ -654,6 +1149,7 @@ export class OtaService implements OnModuleInit {
       newStatus,
       terminal: mapped.terminal,
       mapped: mapped.next,
+      rolloutId: deployment.rolloutId,
     };
   }
 

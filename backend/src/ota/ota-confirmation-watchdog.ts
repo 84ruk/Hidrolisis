@@ -6,10 +6,11 @@ import {
 } from '@nestjs/common';
 import { OtaService } from './ota.service';
 import { OtaStatusCoordinator } from './ota-status.coordinator';
+import { OtaRolloutStatusBridge } from './ota-rollout-status.bridge';
 
 /**
  * Scheduler T025 separado (T047a): evita ciclo OtaService ↔ OtaStatusCoordinator.
- * No solapa ticks del intervalo.
+ * No solapa ticks del intervalo. También recupera bridge pendientes (T052).
  */
 @Injectable()
 export class OtaConfirmationWatchdog implements OnModuleInit, OnModuleDestroy {
@@ -20,6 +21,7 @@ export class OtaConfirmationWatchdog implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly ota: OtaService,
     private readonly coordinator: OtaStatusCoordinator,
+    private readonly bridge: OtaRolloutStatusBridge,
   ) {}
 
   onModuleInit(): void {
@@ -46,6 +48,7 @@ export class OtaConfirmationWatchdog implements OnModuleInit, OnModuleDestroy {
     }
     this.running = true;
     try {
+      await this.bridge.recoverPending(20);
       const candidates = await this.ota.findExpiredPendingConfirmations(now);
       let expired = 0;
       for (const row of candidates) {

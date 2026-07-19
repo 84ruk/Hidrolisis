@@ -7,10 +7,12 @@ import { PerDeviceAsyncQueue } from '../common/per-device-async-queue';
 import { OtaService } from './ota.service';
 import { DevicesService } from '../devices/devices.service';
 import { OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL } from './ota-remote-confirm.policy';
+import { OtaRolloutStatusBridge } from './ota-rollout-status.bridge';
 
 /**
  * Único listener MQTT OTA status + punto de entrada del watchdog (T047).
  * Serializa por deviceId (cola local) + FOR UPDATE (réplicas).
+ * Bridge rollout = post-commit (T052); sin 2º @OnEvent(OTA_STATUS).
  */
 @Injectable()
 export class OtaStatusCoordinator {
@@ -21,11 +23,11 @@ export class OtaStatusCoordinator {
     private readonly queue: PerDeviceAsyncQueue,
     private readonly ota: OtaService,
     private readonly devices: DevicesService,
+    private readonly rolloutBridge: OtaRolloutStatusBridge,
   ) {}
 
   @OnEvent(MQTT_EVENTS.OTA_STATUS)
   onOtaStatus(payload: OtaStatusPayload): Promise<void> {
-    // Devolver Promise para que emitAsync (e2e) espere el pipeline completo.
     return this.queue
       .enqueue(payload.deviceId, () => this.processOtaStatus(payload))
       .then(() => undefined)
@@ -37,15 +39,19 @@ export class OtaStatusCoordinator {
       });
   }
 
-  async applyWatchdogTimeout(candidate: {
-    id: string;
-    updateId: string;
-    deviceId: string;
-  }, now: Date = new Date()): Promise<boolean> {
+  async applyWatchdogTimeout(
+    candidate: {
+      id: string;
+      updateId: string;
+      deviceId: string;
+    },
+    now: Date = new Date(),
+  ): Promise<boolean> {
     return this.queue.enqueue(candidate.deviceId, async () => {
       let emitDevice: Awaited<
         ReturnType<DevicesService['applyWatchdogDeviceStatus']>
       > = null;
+      let bridged = false;
 
       await this.prisma.$transaction(async (tx) => {
         await this.lockDevice(tx, candidate.deviceId);
@@ -63,10 +69,10 @@ export class OtaStatusCoordinator {
         });
 
         if (updated.count === 0) {
-          // Otra réplica ya lo procesó
           return;
         }
 
+        bridged = true;
         emitDevice = await this.devices.applyWatchdogDeviceStatus(
           tx,
           candidate.deviceId,
@@ -81,6 +87,13 @@ export class OtaStatusCoordinator {
       if (emitDevice) {
         this.devices.emitDeviceUpdateAfterOta(emitDevice);
       }
+      if (bridged) {
+        await this.rolloutBridge.onDeploymentOutcome({
+          deploymentId: candidate.id,
+          updateId: candidate.updateId,
+          status: OtaDeployStatus.TIMED_OUT,
+        });
+      }
       return emitDevice != null;
     });
   }
@@ -89,6 +102,12 @@ export class OtaStatusCoordinator {
     let emitDevice: Awaited<
       ReturnType<DevicesService['applyOtaDeviceStatus']>
     > = null;
+    let bridgeInput: {
+      deploymentId: string;
+      updateId: string;
+      status: OtaDeployStatus;
+      rolloutId: string | null;
+    } | null = null;
 
     await this.prisma.$transaction(async (tx) => {
       await this.lockDevice(tx, payload.deviceId);
@@ -102,6 +121,19 @@ export class OtaStatusCoordinator {
         firmwareVersion: payload.firmwareVersion,
         deployResult,
       });
+
+      if (
+        deployResult.kind === 'applied' &&
+        deployResult.terminal &&
+        deployResult.rolloutId
+      ) {
+        bridgeInput = {
+          deploymentId: deployResult.deploymentId,
+          updateId: payload.updateId,
+          status: deployResult.newStatus,
+          rolloutId: deployResult.rolloutId,
+        };
+      }
     });
 
     if (emitDevice) {
@@ -109,6 +141,10 @@ export class OtaStatusCoordinator {
       this.logger.log(
         `OTA [${payload.status}] de ${payload.deviceId} (updateId: ${payload.updateId.substring(0, 8)}...)`,
       );
+    }
+
+    if (bridgeInput) {
+      await this.rolloutBridge.onDeploymentOutcome(bridgeInput);
     }
   }
 

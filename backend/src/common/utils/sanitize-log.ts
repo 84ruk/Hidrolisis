@@ -29,6 +29,12 @@ const SENSITIVE_KEYS: ReadonlySet<string> = new Set([
   'apisecret',
   'apikey',
   'mailpass',
+  'triggerpayloadsealed',
+  'trigger_payload_sealed',
+  'plaintext',
+  'ciphertext',
+  'sealed',
+  'unseal',
 ]);
 
 const REDACTED = '[REDACTED]';

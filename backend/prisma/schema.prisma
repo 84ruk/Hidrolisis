@@ -499,6 +499,14 @@ enum OtaRolloutWave {
   W2
 }
 
+/// T052 — outbox de despacho por membership (claim durable).
+enum OtaDispatchState {
+  PENDING
+  CLAIMED
+  PUBLISHED
+  SKIPPED
+}
+
 model OtaRollout {
   id         String @id @default(cuid())
   /// Obligatorio. Nunca null — SUPERADMIN debe elegir tenant (no rollout “global”).
@@ -549,13 +557,20 @@ model OtaRolloutMembership {
   deploymentId String?        @unique @map("deployment_id")
   deployment   OtaDeployment? @relation(fields: [deploymentId], references: [id])
 
-  /// Null = queued-not-sent (pause no debe publicarlo).
+  /// T052 outbox: PENDING → CLAIMED → PUBLISHED | SKIPPED.
+  dispatchState   OtaDispatchState @default(PENDING) @map("dispatch_state")
+  claimId         String?   @map("claim_id")
+  claimedAt       DateTime? @map("claimed_at")
+  claimLeaseUntil DateTime? @map("claim_lease_until")
+
+  /// Set when dispatchState=PUBLISHED (MQTT publish API OK + stamp).
   triggerPublishedAt DateTime? @map("trigger_published_at")
 
   createdAt DateTime @default(now()) @map("created_at")
 
   @@unique([rolloutId, deviceId])
   @@index([rolloutId, wave])
+  @@index([rolloutId, dispatchState])
   @@map("ota_rollout_memberships")
 }
 
@@ -578,6 +593,13 @@ model OtaDeployment {
   status      OtaDeployStatus @default(PENDING)
   /// Mensaje adicional del device (ej: razón de error).
   detail      String?
+
+  /// Trigger MQTT sellado (AES-256-GCM). Contiene url+token — NUNCA plaintext.
+  triggerPayloadSealed String? @map("trigger_payload_sealed")
+  /// expiresAt del manifest (no secreto) — gate de replay sin unseal.
+  manifestExpiresAt DateTime? @map("manifest_expires_at")
+  /// Bridge T052 post-commit: null = pendiente si terminal+rolloutId.
+  rolloutBridgeAppliedAt DateTime? @map("rollout_bridge_applied_at")
 
   /// 023 T051 — enlace opcional a rollout canary.
   rolloutId String?     @map("rollout_id")

@@ -10,6 +10,7 @@ import {
   isGateSkipped,
   isWaveSuccessful,
   maxInFlightForWave,
+  membershipOccupiesInFlightSlot,
   nextControlAfterCancel,
   nextControlAfterPause,
   nextControlAfterResume,
@@ -73,6 +74,33 @@ describe('ota-rollout.policy (T051)', () => {
       expect(isDeployInFlight('GATE_SKIPPED')).toBe(false);
       expect(isGateSkipped('GATE_SKIPPED')).toBe(true);
       expect(isDeployInFlight('DOWNLOADING')).toBe(true);
+    });
+
+    it('CLAIMED ocupa slot aunque deploy aún PENDING (T052)', () => {
+      expect(
+        membershipOccupiesInFlightSlot({
+          dispatchState: 'CLAIMED',
+          deployStatus: 'PENDING',
+        }),
+      ).toBe(true);
+      expect(
+        membershipOccupiesInFlightSlot({
+          dispatchState: 'PENDING',
+          deployStatus: null,
+        }),
+      ).toBe(false);
+      expect(
+        membershipOccupiesInFlightSlot({
+          dispatchState: 'PUBLISHED',
+          deployStatus: 'CONFIRMED',
+        }),
+      ).toBe(false);
+      expect(
+        membershipOccupiesInFlightSlot({
+          dispatchState: 'PUBLISHED',
+          deployStatus: 'DOWNLOADING',
+        }),
+      ).toBe(true);
     });
 
     it('wave exitosa solo con CONFIRMED (o excluded)', () => {

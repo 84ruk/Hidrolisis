@@ -214,13 +214,16 @@
   - **Hecho (2026-07-19):** `OtaRollout`/`Membership` + unique parcial RUNNING/tenant; FSM + unblock; create tx tenant+isAllowed; e2e concurrent PASS; audit durable create/start/pause/resume/promote/cancel/unblock (`rolloutId`+`tenantId`+actor; `reason` en unblock); **cero** MQTT fan-out. Wire deploy←membership = T052.
   - **Detenerse si:** se debilitan ACL; exclusión solo en API; triggers masivos; audit con secretos
 
-- [ ] **T052** — Canary + pause/resume + audit (`updateId`, version, device, tenant, reason)
-  - **Gate:** T051
-  - **Contrato:** lista congelada + W1 fórmula §2; pause §3.1; `BLOCKED` §2.4; audit §5
-  - **Detenerse si:** audit contiene token de download o secretos; auto-promote a W2 sin OK humano; o auto-retry de `GATE_SKIPPED`
+- [ ] **T052** — Dispatcher canary: membership → deployment → trigger
+  - **Gate:** T051 `[x]`; OK humano `T052_DISPATCHER_DESIGN.md` §11 **aprobado**
+  - **Impl test-first (2026-07-19):** seams create/publish; outbox claim; bridge post-T047; flag **default false**
+  - **Review riesgos (pendiente activación lab):** `triggerPayloadSealed` AES-GCM nonce único+tag+versión (fail-closed); `SECRETS_AT_REST_KEY` obligatorio en prod (JWT HKDF solo lab); cero exposición sealed/plaintext/unseal en HTTP/audit/logs; create+CLAIMED atómico; expires→FAILED/BLOCKED; bridge durable; maxInFlight CLAIMED∪non-terminal
+  - **Gate lab W0 (aprobación humana):** flag temporal + 1 membership + `maxInFlight=1` + potencia aislada + MQTT/serial; **prohibido W1/W2**
+  - **Pendiente:** OK commit local T052 tras este harden; luego un único W0 lab
+  - **Detenerse si:** payload en claro; JWT-as-key en prod; huérfanos deployment; W1/W2; secretos en audit/logs/HTTP
 
 - [ ] **T053** — Runbook recovery: `TIMED_OUT` / `ROLLED_BACK` / `FAILED` / `GATE_SKIPPED` / stuck; evidencia de desbloqueo `BLOCKED`; factory **referenciado** (T015)
-  - **Gate:** T052
+  - **Gate:** T052 impl `[x]`
   - **Contrato:** §4 del artefacto T050 — `versionInt` > floor; sin downgrade remoto
   - **Detenerse si:** recovery exige Secure Boot burn o downgrade remoto
 
@@ -257,7 +260,8 @@ T001–T003 (023-A)
          │    ├─ T047 (Device.status reconcile / no sticky UPDATING)
          │    ├─ T048 (piloto sensorless AllowCommissioningWhenOtherwiseIdle)
          │    └─ T049 (pumpMqtt mid-OTA + OtaSessionGate / TOCTOU)
-         └─ T050 (PHASE5_ROLLOUT_RECOVERY_DECISION) → T051–T054
+         └─ T050 (PHASE5_ROLLOUT_RECOVERY_DECISION) → T051 [x]
+              → T052 (T052_DISPATCHER_DESIGN → impl tras OK) → T053–T054
               └─ T060–T061
 ```
 

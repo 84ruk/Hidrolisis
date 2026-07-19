@@ -7,6 +7,7 @@ import { DevicesService } from '../../src/devices/devices.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { PerDeviceAsyncQueue } from '../../src/common/per-device-async-queue';
 import { OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL } from '../../src/ota/ota-remote-confirm.policy';
+import { OtaRolloutStatusBridge } from '../../src/ota/ota-rollout-status.bridge';
 
 describe('OtaStatusCoordinator / Watchdog (T047)', () => {
   const mockTx = {
@@ -43,6 +44,11 @@ describe('OtaStatusCoordinator / Watchdog (T047)', () => {
     emitDeviceUpdateAfterOta: jest.fn(),
   };
 
+  const mockBridge = {
+    onDeploymentOutcome: jest.fn().mockResolvedValue(undefined),
+    recoverPending: jest.fn().mockResolvedValue(0),
+  };
+
   let coordinator: OtaStatusCoordinator;
   let watchdog: OtaConfirmationWatchdog;
   let queue: PerDeviceAsyncQueue;
@@ -58,6 +64,7 @@ describe('OtaStatusCoordinator / Watchdog (T047)', () => {
         { provide: PerDeviceAsyncQueue, useValue: queue },
         { provide: OtaService, useValue: mockOta },
         { provide: DevicesService, useValue: mockDevices },
+        { provide: OtaRolloutStatusBridge, useValue: mockBridge },
       ],
     }).compile();
 
@@ -78,6 +85,7 @@ describe('OtaStatusCoordinator / Watchdog (T047)', () => {
       newStatus: OtaDeployStatus.GATE_SKIPPED,
       terminal: true,
       mapped: 'GATE_SKIPPED',
+      rolloutId: null,
     });
     const deviceRow = { deviceId: 'reactor-001', status: DeviceStatus.ONLINE };
     mockDevices.applyOtaDeviceStatus.mockResolvedValue(deviceRow);
@@ -93,6 +101,41 @@ describe('OtaStatusCoordinator / Watchdog (T047)', () => {
     expect(mockOta.applyOtaStatus).toHaveBeenCalled();
     expect(mockDevices.applyOtaDeviceStatus).toHaveBeenCalled();
     expect(mockDevices.emitDeviceUpdateAfterOta).toHaveBeenCalledWith(deviceRow);
+    expect(mockBridge.onDeploymentOutcome).not.toHaveBeenCalled();
+  });
+
+  it('bridge post-commit solo si terminal + rolloutId (sin 2º listener MQTT)', async () => {
+    mockOta.applyOtaStatus.mockResolvedValue({
+      kind: 'applied',
+      deploymentId: 'dep-r',
+      firmwareId: 'fw',
+      previousStatus: 'APPLYING',
+      newStatus: OtaDeployStatus.FAILED,
+      terminal: true,
+      mapped: 'FAILED',
+      rolloutId: 'roll-1',
+    });
+    mockDevices.applyOtaDeviceStatus.mockResolvedValue({
+      deviceId: 'reactor-001',
+      status: DeviceStatus.ONLINE,
+    });
+
+    await (
+      coordinator as unknown as {
+        processOtaStatus: (p: unknown) => Promise<void>;
+      }
+    ).processOtaStatus({
+      deviceId: 'reactor-001',
+      updateId: 'upd-fail',
+      status: 'failed',
+    });
+
+    expect(mockBridge.onDeploymentOutcome).toHaveBeenCalledWith({
+      deploymentId: 'dep-r',
+      updateId: 'upd-fail',
+      status: OtaDeployStatus.FAILED,
+      rolloutId: 'roll-1',
+    });
   });
 
   it('watchdog: segunda réplica no-op si ya no PENDING_CONFIRMATION', async () => {
@@ -133,6 +176,11 @@ describe('OtaStatusCoordinator / Watchdog (T047)', () => {
         }),
       }),
     );
+    expect(mockBridge.onDeploymentOutcome).toHaveBeenCalledWith({
+      deploymentId: 'dep-1',
+      updateId: 'upd-1',
+      status: OtaDeployStatus.TIMED_OUT,
+    });
   });
 
   it('watchdog no solapa ticks concurrentes', async () => {
@@ -168,6 +216,7 @@ describe('OtaStatusCoordinator / Watchdog (T047)', () => {
             : OtaDeployStatus.DOWNLOADING,
         terminal: p.status === 'skipped',
         mapped: p.status === 'skipped' ? 'GATE_SKIPPED' : 'DOWNLOADING',
+        rolloutId: null,
       };
     });
     mockDevices.applyOtaDeviceStatus.mockImplementation(async (_tx: unknown, input: { rawStatus: string }) => {

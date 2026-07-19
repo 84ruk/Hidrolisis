@@ -6,6 +6,7 @@ import { Role } from '@prisma/client';
 import { OtaController } from '../../src/ota/ota.controller';
 import { OtaService } from '../../src/ota/ota.service';
 import { OtaRolloutService } from '../../src/ota/ota-rollout.service';
+import { OtaRolloutDispatcher } from '../../src/ota/ota-rollout.dispatcher';
 import { AuditService } from '../../src/audit/audit.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { MqttService } from '../../src/mqtt/mqtt.service';
@@ -73,6 +74,14 @@ describe('OtaController rollout mutation audits (T051)', () => {
       providers: [
         { provide: OtaService, useValue: { deploy: jest.fn() } },
         { provide: OtaRolloutService, useValue: mockRollouts },
+        {
+          provide: OtaRolloutDispatcher,
+          useValue: {
+            dispatchNext: jest
+              .fn()
+              .mockResolvedValue({ outcome: 'dispatch_disabled' }),
+          },
+        },
         { provide: AuditService, useValue: mockAudit },
         { provide: PrismaService, useValue: {} },
         { provide: MqttService, useValue: { publish: jest.fn() } },

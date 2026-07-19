@@ -28,6 +28,7 @@ import { getRequestMetadata } from '../audit/audit.utils';
 import type { UserResponse } from '../users/users.service';
 import { OtaService } from './ota.service';
 import { OtaRolloutService } from './ota-rollout.service';
+import { OtaRolloutDispatcher } from './ota-rollout.dispatcher';
 import { UploadFirmwareDto, CreateOtaRolloutDto, UnblockOtaRolloutDto } from './dto/ota.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { assertTenantAccessToDevice } from '../common/utils/reactor-tenant.utils';
@@ -43,6 +44,7 @@ export class OtaController {
   constructor(
     private readonly ota: OtaService,
     private readonly rollouts: OtaRolloutService,
+    private readonly dispatcher: OtaRolloutDispatcher,
     private readonly audit: AuditService,
     private readonly prisma: PrismaService,
   ) {}
@@ -225,6 +227,44 @@ export class OtaController {
       userAgent,
     });
     return updated;
+  }
+
+  /**
+   * T052 — Un paso de despacho (lab). Default flag off → `{ outcome: dispatch_disabled }`.
+   * Sin cron; sin fan-out masivo hasta revisión de activación.
+   */
+  @Post('rollouts/:rolloutId/dispatch-next')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN)
+  async dispatchNext(
+    @Param('rolloutId') rolloutId: string,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const result = await this.dispatcher.dispatchNext(rolloutId);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    if (result.outcome !== 'dispatch_disabled' && result.outcome !== 'noop') {
+      await this.audit.log({
+        actor,
+        action: 'ota.rollout.dispatch',
+        entity: 'OtaRollout',
+        entityId: rolloutId,
+        metadata: {
+          rolloutId,
+          outcome: result.outcome,
+          ...('deviceId' in result ? { deviceId: result.deviceId } : {}),
+          ...('updateId' in result ? { updateId: result.updateId } : {}),
+          ...('deploymentId' in result
+            ? { deploymentId: result.deploymentId }
+            : {}),
+          ...('claimId' in result ? { claimId: result.claimId } : {}),
+          ...('replay' in result ? { replay: result.replay } : {}),
+        },
+        ipAddress,
+        userAgent,
+      });
+    }
+    return result;
   }
 
   // ──────────────────────────────────────────────────────────────────────────────

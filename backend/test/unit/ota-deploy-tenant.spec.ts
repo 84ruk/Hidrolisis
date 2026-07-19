@@ -7,6 +7,7 @@ import { Role } from '@prisma/client';
 import { OtaController } from '../../src/ota/ota.controller';
 import { OtaService } from '../../src/ota/ota.service';
 import { OtaRolloutService } from '../../src/ota/ota-rollout.service';
+import { OtaRolloutDispatcher } from '../../src/ota/ota-rollout.dispatcher';
 import { AuditService } from '../../src/audit/audit.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import type { UserResponse } from '../../src/users/users.service';
@@ -27,6 +28,10 @@ describe('OtaController.deploy tenant isolation (T042)', () => {
       providers: [
         { provide: OtaService, useValue: mockOta },
         { provide: OtaRolloutService, useValue: mockRollouts },
+        {
+          provide: OtaRolloutDispatcher,
+          useValue: { dispatchNext: jest.fn() },
+        },
         { provide: AuditService, useValue: mockAudit },
         { provide: PrismaService, useValue: mockPrisma },
       ],

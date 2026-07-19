@@ -88,6 +88,24 @@ export function isDeployInFlight(status: string | null | undefined): boolean {
   return status != null && IN_FLIGHT.has(status);
 }
 
+/**
+ * T052 §3 / review — slot in-flight:
+ * - CLAIMED siempre (aunque publish pendiente)
+ * - PUBLISHED mientras el deployment siga no-terminal
+ * - cualquier deployment no-terminal ligado
+ * PENDING (no claimed) / SKIPPED / PUBLISHED+terminal no ocupan.
+ */
+export function membershipOccupiesInFlightSlot(m: {
+  dispatchState: string;
+  deployStatus?: string | null;
+}): boolean {
+  if (m.dispatchState === 'CLAIMED') {
+    return true;
+  }
+  // PUBLISHED + non-terminal (y cualquier otro estado con deploy in-flight)
+  return isDeployInFlight(m.deployStatus ?? null);
+}
+
 /** GATE_SKIPPED no es éxito ni in-flight. */
 export function isGateSkipped(status: string | null | undefined): boolean {
   return status === 'GATE_SKIPPED';

@@ -8,6 +8,8 @@ import { OtaController } from './ota.controller';
 import { OtaStatusCoordinator } from './ota-status.coordinator';
 import { OtaConfirmationWatchdog } from './ota-confirmation-watchdog';
 import { OtaRolloutService } from './ota-rollout.service';
+import { OtaRolloutDispatcher } from './ota-rollout.dispatcher';
+import { OtaRolloutStatusBridge } from './ota-rollout-status.bridge';
 
 @Module({
   imports: [PrismaModule, AuditModule, MqttModule, DevicesModule],
@@ -16,8 +18,10 @@ import { OtaRolloutService } from './ota-rollout.service';
     OtaStatusCoordinator,
     OtaConfirmationWatchdog,
     OtaRolloutService,
+    OtaRolloutDispatcher,
+    OtaRolloutStatusBridge,
   ],
   controllers: [OtaController],
-  exports: [OtaService, OtaRolloutService],
+  exports: [OtaService, OtaRolloutService, OtaRolloutDispatcher],
 })
 export class OtaModule {}
