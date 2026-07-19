@@ -18,6 +18,11 @@ import { MqttService } from '../mqtt/mqtt.service';
 import { MQTT_EVENTS, OtaStatusPayload } from '../mqtt/mqtt.types';
 import { UploadFirmwareDto } from './dto/ota.dto';
 import type { ReadStream } from 'fs';
+import {
+  isOtaDeployFailureCount,
+  isOtaDeploySuccess,
+  resolveOtaDeployStatusUpdate,
+} from './ota-deploy-status.machine';
 
 @Injectable()
 export class OtaService {
@@ -328,34 +333,32 @@ export class OtaService {
       return;
     }
 
-    const terminalStatuses: OtaDeployStatus[] = [
-      OtaDeployStatus.SUCCESS,
-      OtaDeployStatus.ERROR,
-      OtaDeployStatus.SKIPPED,
-    ];
+    const resolved = resolveOtaDeployStatusUpdate(
+      deployment.status,
+      status,
+      detail,
+    );
 
-    // No sobrescribir estados terminales
-    if (terminalStatuses.includes(deployment.status)) {
+    if (!resolved.ok) {
       this.logger.verbose(
-        `OTA status "${status}" ignorado — deployment ${updateId} ya está en estado terminal "${deployment.status}"`,
+        `OTA status "${status}" ignorado — deployment ${updateId} (${resolved.reason}) actual="${deployment.status}"`,
       );
       return;
     }
 
-    const newStatus = this.mapOtaStatus(status);
-    const isTerminal = terminalStatuses.includes(newStatus);
+    const newStatus = resolved.next as OtaDeployStatus;
 
     await this.prisma.otaDeployment.update({
       where: { id: deployment.id },
       data: {
         status:      newStatus,
         detail:      detail ?? null,
-        completedAt: isTerminal ? new Date() : undefined,
+        completedAt: resolved.terminal ? new Date() : undefined,
       },
     });
 
     // Si el OTA fue exitoso, actualizar el device
-    if (newStatus === OtaDeployStatus.SUCCESS) {
+    if (isOtaDeploySuccess(newStatus)) {
       const firmware = await this.prisma.firmwareRelease.findUnique({
         where: { id: deployment.firmwareId },
         select: { version: true },
@@ -370,7 +373,7 @@ export class OtaService {
           },
         });
       }
-    } else if (newStatus === OtaDeployStatus.ERROR) {
+    } else if (isOtaDeployFailureCount(newStatus)) {
       await this.prisma.device.update({
         where: { deviceId },
         data: { otaFailureCount: { increment: 1 } },
@@ -380,18 +383,5 @@ export class OtaService {
     this.logger.log(
       `OTA status actualizado — device="${deviceId}" updateId="${updateId}" status="${newStatus}"${detail ? ` detail="${detail}"` : ''}`,
     );
-  }
-
-  private mapOtaStatus(raw: string): OtaDeployStatus {
-    const map: Record<string, OtaDeployStatus> = {
-      downloading: OtaDeployStatus.DOWNLOADING,
-      verifying:   OtaDeployStatus.VERIFYING,
-      applying:    OtaDeployStatus.APPLYING,
-      rebooting:   OtaDeployStatus.APPLYING, // rebooting → todavía en APPLYING hasta recibir heartbeat
-      success:     OtaDeployStatus.SUCCESS,
-      error:       OtaDeployStatus.ERROR,
-      skipped:     OtaDeployStatus.SKIPPED,
-    };
-    return map[raw.toLowerCase()] ?? OtaDeployStatus.ERROR;
   }
 }

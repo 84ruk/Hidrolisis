@@ -18,6 +18,11 @@ import {
   CredentialsAckPayload,
   OtaStatusPayload,
 } from '../mqtt/mqtt.types';
+import {
+  isOtaDeployFailureCount,
+  isOtaDeploySuccess,
+  mapDeviceOtaStatusPayload,
+} from '../ota/ota-deploy-status.machine';
 import { UpdateDeviceConfigDto } from './dto/update-device-config.dto';
 import { RegisterDeviceDto } from './dto/register-device.dto';
 import {
@@ -301,19 +306,14 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   /**
    * Procesa actualizaciones de estado OTA reportadas por el ESP32.
    *
-   * Estados en vuelo  (downloading, verifying, applying, rebooting)
-   *   → device.status = UPDATING (se muestra en el panel de dispositivos).
-   *
-   * Estados terminales (success, error, skipped)
-   *   → device.status = OFFLINE para que el próximo heartbeat recalcule
-   *     el status real (ONLINE/STALE/OFFLINE) desde lastSeenAt.
-   *
-   * En success también actualiza appliedFirmwareVersion y lastOtaAt.
-   * En error incrementa otaFailureCount para diagnóstico.
+   * En vuelo (downloading… / PENDING_CONFIRMATION vía rebooting)
+   *   → device.status = UPDATING
+   * Terminales success/confirmed / error/failed/rolled_back / skipped
+   *   → OFFLINE para que el heartbeat recalcule
    */
   @OnEvent(MQTT_EVENTS.OTA_STATUS)
   async onOtaStatus(payload: OtaStatusPayload): Promise<void> {
-    const { deviceId, updateId, status, firmwareVersion } = payload;
+    const { deviceId, updateId, status, firmwareVersion, detail } = payload;
 
     const device = await this.prisma.device.findUnique({
       where: { deviceId },
@@ -324,21 +324,26 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const statusLower = status.toLowerCase();
-    const inProgress  = ['downloading', 'verifying', 'applying', 'rebooting'].includes(statusLower);
-    const isSuccess   = statusLower === 'success';
-    const isError     = statusLower === 'error';
+    const mapped = mapDeviceOtaStatusPayload(status, detail);
+    const inProgress = [
+      'DOWNLOADING',
+      'VERIFYING',
+      'APPLYING',
+      'PENDING_CONFIRMATION',
+    ].includes(mapped);
+    const isSuccess = isOtaDeploySuccess(mapped);
+    const isFailCount = isOtaDeployFailureCount(mapped);
 
     const updateData: Prisma.DeviceUpdateInput = inProgress
       ? { status: DeviceStatus.UPDATING }
       : {
-          status: DeviceStatus.OFFLINE,  // heartbeat corregirá a ONLINE si sigue activo
+          status: DeviceStatus.OFFLINE, // heartbeat corregirá a ONLINE si sigue activo
           ...(isSuccess && {
             appliedFirmwareVersion: firmwareVersion ?? undefined,
             lastOtaAt: new Date(),
             otaFailureCount: 0,
           }),
-          ...(isError && { otaFailureCount: { increment: 1 } }),
+          ...(isFailCount && { otaFailureCount: { increment: 1 } }),
         };
 
     const updated = await this.prisma.device.update({

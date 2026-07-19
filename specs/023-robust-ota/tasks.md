@@ -60,17 +60,19 @@
 
 ## Phase 2 — Confirmación, rollback y estados (impl)
 
-- [ ] **T020** — Autorizar slice de implementación “confirmación/rollback”
+- [x] **T020** — Autorizar slice de implementación “confirmación/rollback”
   - **Gate:** T003 + (recomendado T012); OK humano de slice
+  - **Hecho:** autorizado en sesión lab/backend 2026-07-19 (FW T023–T024 + BE T021–T022)
   - **Detenerse si:** el PR mezcla firma+gates+canary+Modbus
 
-- [ ] **T021** — [P] Tests rojo: máquina de estados `pending_confirmation` / `confirmed` / `timed_out` / `rolled_back`
+- [x] **T021** — [P] Tests: máquina de estados `pending_confirmation` / `confirmed` / `timed_out` / `rolled_back`
   - **Gate:** T020
-  - **Paths:** `backend/test/unit/…ota…` (exacto en el slice)
+  - **Hecho:** `test/unit/ota-deploy-status.machine.spec.ts` + `ota-deploy-status.machine.ts`
   - **Detenerse si:** test afirma SUCCESS sin evento de confirmación
 
-- [ ] **T022** — Backend: persistir/mapear estados normativos §8 (migración solo con OK; test DB primero)
+- [x] **T022** — Backend: persistir/mapear estados normativos §8 (migración solo con OK; test DB primero)
   - **Gate:** T021
+  - **Hecho:** enum Prisma + migración `20260719103000_ota_deploy_status_023` (aditiva); `OtaService.handleOtaStatus` vía máquina. **Migración no aplicada a prod** sin orden humana.
   - **Detenerse si:** se aplica migración a producción sin orden humana
 
 - [x] **T023** — Firmware: habilitar rollback bootloader **real** (sdkconfig); healthcheck **local** antes de `markBootValid` (MUST NOT depender de MQTT/Wi‑Fi)
