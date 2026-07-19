@@ -4,26 +4,22 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  OnModuleDestroy,
   OnModuleInit,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { OnEvent } from '@nestjs/event-emitter';
-import { DeviceStatus, OtaDeployStatus } from '@prisma/client';
+import { OtaDeployStatus, Prisma } from '@prisma/client';
 import { createHash, createPublicKey, randomBytes } from 'crypto';
 import { createReadStream, existsSync } from 'fs';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { MqttService } from '../mqtt/mqtt.service';
-import { MQTT_EVENTS, OtaStatusPayload } from '../mqtt/mqtt.types';
+import { OtaStatusPayload } from '../mqtt/mqtt.types';
 import { UploadFirmwareDto } from './dto/ota.dto';
 import type { ReadStream } from 'fs';
 import {
-  isOtaDeployFailureCount,
-  isOtaDeploySuccess,
   OTA_STATUS_GATE_SKIPPED,
   resolveOtaDeployStatusUpdate,
 } from './ota-deploy-status.machine';
@@ -31,7 +27,6 @@ import {
   isRemoteConfirmTimedOut,
   OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES,
   OTA_REMOTE_CONFIRM_TIMEOUT_MS,
-  OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL,
 } from './ota-remote-confirm.policy';
 import {
   artifactRefFromSha256,
@@ -50,8 +45,21 @@ import {
   type OtaEligibilityValue,
 } from './ota-eligibility-gate';
 
+export type OtaApplyStatusResult =
+  | { kind: 'unknown_update' }
+  | { kind: 'noop'; reason: 'terminal' | 'noop' | 'obsolete_non_terminal' }
+  | {
+      kind: 'applied';
+      deploymentId: string;
+      firmwareId: string;
+      previousStatus: string;
+      newStatus: OtaDeployStatus;
+      terminal: boolean;
+      mapped: string;
+    };
+
 @Injectable()
-export class OtaService implements OnModuleInit, OnModuleDestroy {
+export class OtaService implements OnModuleInit {
   private readonly logger = new Logger(OtaService.name);
   private readonly storagePath: string;
   private readonly baseUrl: string;
@@ -70,7 +78,6 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
     | 'file_empty'
     | undefined;
   private readonly downloadHostAllowlist: string;
-  private confirmWatchdogTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -118,20 +125,18 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    this.confirmWatchdogTimer = setInterval(() => {
-      void this.expirePendingConfirmations();
-    }, this.confirmWatchdogIntervalMs);
-    this.confirmWatchdogTimer.unref?.();
     this.logger.log(
-      `OTA confirm watchdog cada ${this.confirmWatchdogIntervalMs}ms; timeout remoto=${this.remoteConfirmTimeoutMs}ms (timed_out ≠ rollback); manifestKey=${this.manifestPrivateKeySource ?? 'none'}`,
+      `OTA service listo; timeout remoto=${this.remoteConfirmTimeoutMs}ms; watchdogIntervalHint=${this.confirmWatchdogIntervalMs}ms; manifestKey=${this.manifestPrivateKeySource ?? 'none'}`,
     );
   }
 
-  onModuleDestroy(): void {
-    if (this.confirmWatchdogTimer) {
-      clearInterval(this.confirmWatchdogTimer);
-      this.confirmWatchdogTimer = undefined;
-    }
+  /** Intervalo configurado — usado por OtaConfirmationWatchdog (T047). */
+  getConfirmWatchdogIntervalMs(): number {
+    return this.confirmWatchdogIntervalMs;
+  }
+
+  getRemoteConfirmTimeoutMs(): number {
+    return this.remoteConfirmTimeoutMs;
   }
 
   // ──────────────────────────────────────────────────────────────────────────────
@@ -546,87 +551,125 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
   }
 
   // ──────────────────────────────────────────────────────────────────────────────
-  // OTA status update (vía MQTT)
+  // OTA status (T047 — invocado solo desde OtaStatusCoordinator, misma tx)
   // ──────────────────────────────────────────────────────────────────────────────
 
-  @OnEvent(MQTT_EVENTS.OTA_STATUS)
-  async handleOtaStatus(payload: OtaStatusPayload): Promise<void> {
+  /**
+   * Aplica transición de OtaDeployment dentro de la transacción del coordinador.
+   * No escribe Device.status (lo hace DevicesService.applyOtaDeviceStatus).
+   */
+  async applyOtaStatus(
+    tx: Prisma.TransactionClient,
+    payload: OtaStatusPayload,
+  ): Promise<OtaApplyStatusResult> {
     const { updateId, status, deviceId, detail } = payload;
 
-    // Buscar el deployment por updateId
-    const deployment = await this.prisma.otaDeployment.findUnique({
+    const deployment = await tx.otaDeployment.findUnique({
       where: { updateId },
-      select: { id: true, status: true, firmwareId: true },
+      select: {
+        id: true,
+        status: true,
+        firmwareId: true,
+        deviceId: true,
+        deployedAt: true,
+      },
     });
 
     if (!deployment) {
       this.logger.warn(
         `OTA status recibido para updateId desconocido: "${updateId}" device="${deviceId}"`,
       );
-      return;
+      return { kind: 'unknown_update' };
     }
 
-    const resolved = resolveOtaDeployStatusUpdate(
+    if (deployment.deviceId !== deviceId) {
+      this.logger.warn(
+        `OTA status deviceId mismatch updateId="${updateId}" topic="${deviceId}" row="${deployment.deviceId}"`,
+      );
+      return { kind: 'noop', reason: 'noop' };
+    }
+
+    const mapped = resolveOtaDeployStatusUpdate(
       deployment.status,
       status,
       detail,
     );
 
-    if (!resolved.ok) {
+    // Guarda: non-terminal atrasado sobre update ya terminal, o update viejo vs in-flight más nuevo
+    const newerInFlight = await tx.otaDeployment.findFirst({
+      where: {
+        deviceId,
+        deployedAt: { gt: deployment.deployedAt },
+        status: {
+          in: [
+            OtaDeployStatus.PENDING,
+            OtaDeployStatus.DOWNLOADING,
+            OtaDeployStatus.VERIFYING,
+            OtaDeployStatus.APPLYING,
+            OtaDeployStatus.PENDING_CONFIRMATION,
+          ],
+        },
+      },
+      select: { id: true },
+      orderBy: { deployedAt: 'desc' },
+    });
+
+    if (!mapped.ok) {
       this.logger.verbose(
-        `OTA status "${status}" ignorado — deployment ${updateId} (${resolved.reason}) actual="${deployment.status}"`,
+        `OTA status "${status}" ignorado — deployment ${updateId} (${mapped.reason}) actual="${deployment.status}"`,
       );
-      return;
+      return { kind: 'noop', reason: mapped.reason };
     }
 
-    const newStatus = resolved.next as OtaDeployStatus;
+    if (!mapped.terminal && newerInFlight) {
+      this.logger.verbose(
+        `OTA status non-terminal obsoleto — updateId="${updateId}" hay in-flight más nuevo`,
+      );
+      return { kind: 'noop', reason: 'obsolete_non_terminal' };
+    }
 
-    await this.prisma.otaDeployment.update({
+    const newStatus = mapped.next as OtaDeployStatus;
+
+    await tx.otaDeployment.update({
       where: { id: deployment.id },
       data: {
-        status:      newStatus,
-        detail:      detail ?? null,
-        completedAt: resolved.terminal ? new Date() : undefined,
+        status: newStatus,
+        detail: detail ?? null,
+        completedAt: mapped.terminal ? new Date() : undefined,
         ...(newStatus === OtaDeployStatus.PENDING_CONFIRMATION && {
           pendingConfirmationAt: new Date(),
         }),
       },
     });
 
-    // Si el OTA fue exitoso, actualizar el device
-    if (isOtaDeploySuccess(newStatus)) {
-      const firmware = await this.prisma.firmwareRelease.findUnique({
-        where: { id: deployment.firmwareId },
-        select: { version: true },
-      });
-      if (firmware) {
-        await this.prisma.device.update({
-          where: { deviceId },
-          data: {
-            appliedFirmwareVersion: firmware.version,
-            lastOtaAt: new Date(),
-            otaFailureCount: 0,
-          },
-        });
-      }
-    } else if (isOtaDeployFailureCount(newStatus)) {
-      await this.prisma.device.update({
-        where: { deviceId },
-        data: { otaFailureCount: { increment: 1 } },
-      });
-    }
-
     this.logger.log(
       `OTA status actualizado — device="${deviceId}" updateId="${updateId}" status="${newStatus}"${detail ? ` detail="${detail}"` : ''}`,
     );
+
+    return {
+      kind: 'applied',
+      deploymentId: deployment.id,
+      firmwareId: deployment.firmwareId,
+      previousStatus: deployment.status,
+      newStatus,
+      terminal: mapped.terminal,
+      mapped: mapped.next,
+    };
   }
 
   /**
-   * Watchdog T025: PENDING_CONFIRMATION vencida → TIMED_OUT.
-   * Significa “confirmación remota no recibida”; NO marca rollback ni incrementa
-   * otaFailureCount.
+   * Lista candidatos T025 (solo lectura). La mutación la hace el coordinador.
    */
-  async expirePendingConfirmations(now: Date = new Date()): Promise<number> {
+  async findExpiredPendingConfirmations(
+    now: Date = new Date(),
+  ): Promise<
+    Array<{
+      id: string;
+      updateId: string;
+      deviceId: string;
+      pendingConfirmationAt: Date | null;
+    }>
+  > {
     const pending = await this.prisma.otaDeployment.findMany({
       where: { status: OtaDeployStatus.PENDING_CONFIRMATION },
       select: {
@@ -637,48 +680,35 @@ export class OtaService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    let expired = 0;
-    for (const row of pending) {
-      if (
-        !isRemoteConfirmTimedOut(
-          row.pendingConfirmationAt,
-          now,
-          this.remoteConfirmTimeoutMs,
-        )
-      ) {
-        continue;
-      }
+    return pending.filter((row) =>
+      isRemoteConfirmTimedOut(
+        row.pendingConfirmationAt,
+        now,
+        this.remoteConfirmTimeoutMs,
+      ),
+    );
+  }
 
-      const updated = await this.prisma.otaDeployment.updateMany({
-        where: {
-          id: row.id,
-          status: OtaDeployStatus.PENDING_CONFIRMATION,
+  /** ¿Hay deployment no-terminal vigente? (reconcile sticky UPDATING). */
+  async hasNonTerminalDeployment(
+    tx: Prisma.TransactionClient,
+    deviceId: string,
+  ): Promise<boolean> {
+    const row = await tx.otaDeployment.findFirst({
+      where: {
+        deviceId,
+        status: {
+          in: [
+            OtaDeployStatus.PENDING,
+            OtaDeployStatus.DOWNLOADING,
+            OtaDeployStatus.VERIFYING,
+            OtaDeployStatus.APPLYING,
+            OtaDeployStatus.PENDING_CONFIRMATION,
+          ],
         },
-        data: {
-          status: OtaDeployStatus.TIMED_OUT,
-          detail: OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL,
-          completedAt: now,
-        },
-      });
-
-      if (updated.count === 0) {
-        continue;
-      }
-
-      expired += 1;
-
-      // Sale de UPDATING; heartbeat recalculará ONLINE/STALE/OFFLINE.
-      // No incrementar otaFailureCount: timed_out ≠ fallo/rollback local.
-      await this.prisma.device.updateMany({
-        where: { deviceId: row.deviceId, status: DeviceStatus.UPDATING },
-        data: { status: DeviceStatus.OFFLINE },
-      });
-
-      this.logger.warn(
-        `OTA timed_out (remoto no confirmado, ≠ rollback) — device="${row.deviceId}" updateId="${row.updateId}"`,
-      );
-    }
-
-    return expired;
+      },
+      select: { id: true },
+    });
+    return row != null;
   }
 }

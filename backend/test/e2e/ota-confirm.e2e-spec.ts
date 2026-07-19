@@ -7,7 +7,7 @@ import { createHash } from 'crypto';
 import { AppModule } from '../../src/app.module';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { MqttService } from '../../src/mqtt/mqtt.service';
-import { OtaService } from '../../src/ota/ota.service';
+import { OtaConfirmationWatchdog } from '../../src/ota/ota-confirmation-watchdog';
 import { MQTT_EVENTS } from '../../src/mqtt/mqtt.types';
 import { OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL } from '../../src/ota/ota-remote-confirm.policy';
 
@@ -115,13 +115,13 @@ describe('OTA confirm / timeout (e2e) — T026', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let events: EventEmitter2;
-  let ota: OtaService;
+  let watchdog: OtaConfirmationWatchdog;
 
   beforeAll(async () => {
     app = await createOtaConfirmApp();
     prisma = app.get(PrismaService);
     events = app.get(EventEmitter2);
-    ota = app.get(OtaService);
+    watchdog = app.get(OtaConfirmationWatchdog);
   });
 
   afterAll(async () => {
@@ -179,7 +179,7 @@ describe('OTA confirm / timeout (e2e) — T026', () => {
       deviceStatus: DeviceStatus.UPDATING,
     });
 
-    const expired = await ota.expirePendingConfirmations(new Date());
+    const expired = await watchdog.tick(new Date());
     expect(expired).toBe(1);
 
     const deployment = await prisma.otaDeployment.findUnique({

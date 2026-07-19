@@ -1,18 +1,13 @@
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
-import { DeviceStatus, OtaDeployStatus } from '@prisma/client';
+import { OtaDeployStatus } from '@prisma/client';
 import { OtaService } from '../../src/ota/ota.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { MqttService } from '../../src/mqtt/mqtt.service';
-import { OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL } from '../../src/ota/ota-remote-confirm.policy';
 
 const mockPrisma = {
   otaDeployment: {
     findMany: jest.fn(),
-    updateMany: jest.fn(),
-  },
-  device: {
-    updateMany: jest.fn(),
   },
 };
 
@@ -28,7 +23,7 @@ const mockConfig = {
   }),
 };
 
-describe('OtaService.expirePendingConfirmations (T025)', () => {
+describe('OtaService.findExpiredPendingConfirmations (T025/T047)', () => {
   let service: OtaService;
 
   beforeEach(async () => {
@@ -45,11 +40,7 @@ describe('OtaService.expirePendingConfirmations (T025)', () => {
     service = module.get(OtaService);
   });
 
-  afterEach(() => {
-    service.onModuleDestroy();
-  });
-
-  it('marca TIMED_OUT sin incrementar failure ni afirmar rollback', async () => {
+  it('lista candidatos vencidos sin mutar', async () => {
     const now = new Date('2026-07-19T12:30:00.000Z');
     const pendingSince = new Date('2026-07-19T12:00:00.000Z'); // 30 min
 
@@ -61,36 +52,22 @@ describe('OtaService.expirePendingConfirmations (T025)', () => {
         pendingConfirmationAt: pendingSince,
       },
     ]);
-    mockPrisma.otaDeployment.updateMany.mockResolvedValue({ count: 1 });
-    mockPrisma.device.updateMany.mockResolvedValue({ count: 1 });
 
-    const n = await service.expirePendingConfirmations(now);
-    expect(n).toBe(1);
-
-    expect(mockPrisma.otaDeployment.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: 'dep-1',
-        status: OtaDeployStatus.PENDING_CONFIRMATION,
-      },
-      data: {
-        status: OtaDeployStatus.TIMED_OUT,
-        detail: OTA_REMOTE_CONFIRM_TIMED_OUT_DETAIL,
-        completedAt: now,
+    const rows = await service.findExpiredPendingConfirmations(now);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe('dep-1');
+    expect(mockPrisma.otaDeployment.findMany).toHaveBeenCalledWith({
+      where: { status: OtaDeployStatus.PENDING_CONFIRMATION },
+      select: {
+        id: true,
+        updateId: true,
+        deviceId: true,
+        pendingConfirmationAt: true,
       },
     });
-
-    expect(mockPrisma.device.updateMany).toHaveBeenCalledWith({
-      where: { deviceId: 'reactor-001', status: DeviceStatus.UPDATING },
-      data: { status: DeviceStatus.OFFLINE },
-    });
-
-    // No hay update de otaFailureCount en este path
-    expect(JSON.stringify(mockPrisma.device.updateMany.mock.calls)).not.toMatch(
-      /otaFailureCount/,
-    );
   });
 
-  it('no expira dentro de la ventana de 15 min', async () => {
+  it('no lista dentro de la ventana de 15 min', async () => {
     const now = new Date('2026-07-19T12:10:00.000Z');
     const pendingSince = new Date('2026-07-19T12:00:00.000Z'); // 10 min
 
@@ -103,8 +80,7 @@ describe('OtaService.expirePendingConfirmations (T025)', () => {
       },
     ]);
 
-    const n = await service.expirePendingConfirmations(now);
-    expect(n).toBe(0);
-    expect(mockPrisma.otaDeployment.updateMany).not.toHaveBeenCalled();
+    const rows = await service.findExpiredPendingConfirmations(now);
+    expect(rows).toHaveLength(0);
   });
 });

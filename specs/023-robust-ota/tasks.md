@@ -90,7 +90,7 @@
 
 - [x] **T025** — Backend watchdog → `timed_out` = remoto no confirmado (valor de T012); no inferir rollback automático
   - **Gate:** T022, T012
-  - **Hecho:** `OtaService.expirePendingConfirmations` + `pendingConfirmationAt`; timeout 15 min ADR-B1; detail `remote_confirmation_timed_out`; no `otaFailureCount` / no afirma rollback. Migración `20260719114500_ota_pending_confirmation_at` (local OK; prod solo con orden humana).
+  - **Hecho:** timeout 15 min ADR-B1; detail `remote_confirmation_timed_out`; no `otaFailureCount` / no afirma rollback. Migración `20260719114500_ota_pending_confirmation_at` (local OK; prod solo con orden humana). **T047:** mutación movida a `OtaConfirmationWatchdog` → `OtaStatusCoordinator.applyWatchdogTimeout`; `OtaService` solo lista vía `findExpiredPendingConfirmations`.
   - **Detenerse si:** timeout hardcodeado distinto al documentado; o `timed_out` se documenta como “device rolled back”
 
 - [x] **T026** — E2E: confirmación OK; timeout; regresión sin MQTT de movimiento
@@ -175,6 +175,12 @@
   - **Hecho (2026-07-19):** 6/6 heartbeat eligibility native PASS; 19/19 eligibility PASS; 11/11 local revalidate PASS; dev build PASS; max payload 396/512 B
   - **Detenerse si:** se publica `idle` sin sources; se toca Prisma/ACL/021/026; se inventa `receivedAt` en edge
 
+- [x] **T047** — Backend: reconciliar `Device.status` tras OTA terminal (sin carrera UPDATING sticky)
+  - **Gate:** T042; OK humano T047a (sin `forwardRef`; sin migración)
+  - **Diseño:** `PerDeviceAsyncQueue` + `FOR UPDATE`; `OtaStatusCoordinator` único `@OnEvent(OTA_STATUS)`; `OtaConfirmationWatchdog` separado; `applyOtaStatus` / `applyOtaDeviceStatus` misma `Prisma.TransactionClient`; presencia-aware post-terminal; HB `reconcileStickyUpdating`; 2ª réplica watchdog no-op si ya no `PENDING_CONFIRMATION`
+  - **Hecho (2026-07-19):** ciclo `OtaService` ↔ coordinator eliminado; tests cola/coordinator/watchdog; e2e T026 vía watchdog
+  - **Detenerse si:** se introduce `forwardRef`; transacciones independientes entre deployment y device; o se “arregla” sticky solo con SQL manual
+
 ---
 
 ## Phase 5 — Canary, ACL, idempotencia, recovery (impl)
@@ -223,7 +229,8 @@ T001–T003 (023-A)
          ├─ T040 (authorize gates) [needs T014 + T040.2 matrix]
          │    ├─ T040a (pure derive + native tests)
          │    ├─ T041–T042 (backend gate tests + enforce)
-         │    └─ T043–T045 (edge revalidate + post-update)
+         │    ├─ T043–T046 (edge revalidate + eligibility HB)
+         │    └─ T047 (Device.status reconcile / no sticky UPDATING)
          └─ T050–T054 (rollout)
               └─ T060–T061
 ```

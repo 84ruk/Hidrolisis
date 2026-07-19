@@ -12,6 +12,7 @@ import { AlertsService } from '../../src/alerts/alerts.service';
 import { EmqxApiService } from '../../src/emqx/emqx-api.service';
 import { MosquittoLocalService } from '../../src/mqtt/mosquitto-local.service';
 import { ReactorGateway } from '../../src/reactor/reactor.gateway';
+import { PerDeviceAsyncQueue } from '../../src/common/per-device-async-queue';
 
 // ── Factories de datos ──────────────────────────────────────────────────────
 
@@ -156,6 +157,7 @@ describe('DevicesService', () => {
         { provide: EmqxApiService,         useValue: mockEmqx },
         { provide: MosquittoLocalService,  useValue: mockMosquittoLocal },
         { provide: ReactorGateway,         useValue: mockGateway },
+        { provide: PerDeviceAsyncQueue,    useValue: { enqueue: jest.fn(async (_id: string, work: () => Promise<unknown>) => work()) } },
       ],
     }).compile();
 
@@ -503,9 +505,89 @@ describe('DevicesService', () => {
     });
   });
 
-  // ── onOtaStatus ────────────────────────────────────────────────────────────
+  // ── reconcileStickyUpdating (T047) ─────────────────────────────────────────
 
-  describe('onOtaStatus', () => {
+  describe('reconcileStickyUpdating', () => {
+    it('UPDATING + sin in-flight + lastSeen fresco → ONLINE', async () => {
+      const fresh = new Date();
+      const updated = makeDevice({ status: DeviceStatus.ONLINE, lastSeenAt: fresh });
+      mockPrisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          $queryRaw: jest.fn().mockResolvedValue([{ id: 'x' }]),
+          device: {
+            findUnique: jest.fn().mockResolvedValue({
+              status: DeviceStatus.UPDATING,
+              lastSeenAt: fresh,
+            }),
+            update: jest.fn().mockResolvedValue(updated),
+          },
+          otaDeployment: {
+            findFirst: jest.fn().mockResolvedValue(null),
+          },
+        }),
+      );
+
+      await service.reconcileStickyUpdating('reactor-001');
+
+      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalled();
+    });
+
+    it('UPDATING + in-flight → no-op', async () => {
+      mockPrisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          $queryRaw: jest.fn().mockResolvedValue([{ id: 'x' }]),
+          device: {
+            findUnique: jest.fn().mockResolvedValue({
+              status: DeviceStatus.UPDATING,
+              lastSeenAt: new Date(),
+            }),
+            update: jest.fn(),
+          },
+          otaDeployment: {
+            findFirst: jest.fn().mockResolvedValue({ status: 'DOWNLOADING' }),
+          },
+        }),
+      );
+
+      await service.reconcileStickyUpdating('reactor-001');
+
+      expect(mockGateway.emitDeviceUpdate).not.toHaveBeenCalled();
+    });
+
+    it('UPDATING + latest terminal (aunque haya DOWNLOADING viejo) → presencia', async () => {
+      const fresh = new Date();
+      const updated = makeDevice({ status: DeviceStatus.ONLINE, lastSeenAt: fresh });
+      mockPrisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          $queryRaw: jest.fn().mockResolvedValue([{ id: 'x' }]),
+          device: {
+            findUnique: jest.fn().mockResolvedValue({
+              status: DeviceStatus.UPDATING,
+              lastSeenAt: fresh,
+            }),
+            update: jest.fn().mockResolvedValue(updated),
+          },
+          otaDeployment: {
+            // findFirst orderBy deployedAt desc → latest GATE_SKIPPED
+            findFirst: jest.fn().mockResolvedValue({ status: 'GATE_SKIPPED' }),
+          },
+        }),
+      );
+
+      await service.reconcileStickyUpdating('reactor-001');
+
+      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalled();
+    });
+  });
+
+  // ── applyOtaDeviceStatus (T047) ────────────────────────────────────────────
+
+  describe('applyOtaDeviceStatus', () => {
+    const tx = {
+      device: mockPrisma.device,
+      firmwareRelease: { findUnique: jest.fn() },
+    };
+
     function makeOtaPayload(overrides: Partial<OtaStatusPayload> = {}): OtaStatusPayload {
       return {
         deviceId: 'reactor-001',
@@ -518,103 +600,111 @@ describe('DevicesService', () => {
     it('ignora el evento si el device no existe en BD', async () => {
       mockPrisma.device.findUnique.mockResolvedValueOnce(null);
 
-      await service.onOtaStatus(makeOtaPayload({ status: 'downloading' }));
+      const result = await service.applyOtaDeviceStatus(tx as never, {
+        deviceId: 'reactor-001',
+        updateId: 'upd-1',
+        rawStatus: 'downloading',
+        deployResult: { kind: 'applied', deploymentId: 'd', firmwareId: 'f', previousStatus: 'PENDING', newStatus: 'DOWNLOADING' as never, terminal: false, mapped: 'DOWNLOADING' },
+      });
 
+      expect(result).toBeNull();
       expect(mockPrisma.device.update).not.toHaveBeenCalled();
-      expect(mockGateway.emitDeviceUpdate).not.toHaveBeenCalled();
     });
 
     it.each(['downloading', 'verifying', 'applying', 'rebooting'])(
-      'status "%s" (en vuelo) → BD status=UPDATING, emit llamado',
+      'status "%s" (en vuelo) → BD status=UPDATING',
       async (status) => {
-        mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
+        mockPrisma.device.findUnique.mockResolvedValueOnce({
+          id: 'db-id-1',
+          lastSeenAt: new Date(),
+          status: DeviceStatus.ONLINE,
+        });
         mockPrisma.device.update.mockResolvedValue(
           makeDevice({ status: DeviceStatus.UPDATING }),
         );
 
-        await service.onOtaStatus(makeOtaPayload({ status }));
+        await service.applyOtaDeviceStatus(tx as never, {
+          deviceId: 'reactor-001',
+          updateId: 'upd-1',
+          rawStatus: status,
+          deployResult: {
+            kind: 'applied',
+            deploymentId: 'd',
+            firmwareId: 'f',
+            previousStatus: 'PENDING',
+            newStatus: 'DOWNLOADING' as never,
+            terminal: false,
+            mapped: 'DOWNLOADING',
+          },
+        });
 
         expect(mockPrisma.device.update).toHaveBeenCalledWith({
           where: { deviceId: 'reactor-001' },
           data: { status: DeviceStatus.UPDATING },
           include: { config: true },
         });
-        expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledWith(
-          expect.objectContaining({ status: DeviceStatus.UPDATING }),
-          'ota',
-        );
       },
     );
 
-    it('success con firmwareVersion → OFFLINE, actualiza campos de firmware, otaFailureCount=0', async () => {
-      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
-      mockPrisma.device.update.mockResolvedValue(
-        makeDevice({ status: DeviceStatus.OFFLINE, appliedFirmwareVersion: '1.2.3', otaFailureCount: 0 }),
-      );
-
-      await service.onOtaStatus(
-        makeOtaPayload({ status: 'success', firmwareVersion: '1.2.3' }),
-      );
-
-      expect(mockPrisma.device.update).toHaveBeenCalledWith({
-        where: { deviceId: 'reactor-001' },
-        data: {
-          status: DeviceStatus.OFFLINE,
-          appliedFirmwareVersion: '1.2.3',
-          lastOtaAt: expect.any(Date),
-          otaFailureCount: 0,
-        },
-        include: { config: true },
+    it('skipped + lastSeen fresco → ONLINE (GATE_SKIPPED presencia-aware)', async () => {
+      const fresh = new Date();
+      mockPrisma.device.findUnique.mockResolvedValueOnce({
+        id: 'db-id-1',
+        lastSeenAt: fresh,
+        status: DeviceStatus.UPDATING,
       });
-      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledTimes(1);
-    });
-
-    it('success sin firmwareVersion → OFFLINE, appliedFirmwareVersion: undefined', async () => {
-      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
       mockPrisma.device.update.mockResolvedValue(
-        makeDevice({ status: DeviceStatus.OFFLINE, otaFailureCount: 0 }),
+        makeDevice({ status: DeviceStatus.ONLINE, lastSeenAt: fresh }),
       );
 
-      await service.onOtaStatus(makeOtaPayload({ status: 'success' }));
+      await service.applyOtaDeviceStatus(tx as never, {
+        deviceId: 'reactor-001',
+        updateId: 'upd-1',
+        rawStatus: 'skipped',
+        detail: 'commissioning_active',
+        deployResult: {
+          kind: 'applied',
+          deploymentId: 'd',
+          firmwareId: 'f',
+          previousStatus: 'DOWNLOADING',
+          newStatus: 'GATE_SKIPPED' as never,
+          terminal: true,
+          mapped: 'GATE_SKIPPED',
+        },
+      });
 
       expect(mockPrisma.device.update).toHaveBeenCalledWith({
         where: { deviceId: 'reactor-001' },
-        data: {
-          status: DeviceStatus.OFFLINE,
-          appliedFirmwareVersion: undefined,
-          lastOtaAt: expect.any(Date),
-          otaFailureCount: 0,
-        },
+        data: { status: DeviceStatus.ONLINE },
         include: { config: true },
       });
     });
 
-    it('error → OFFLINE, incrementa otaFailureCount', async () => {
-      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
-      mockPrisma.device.update.mockResolvedValue(
-        makeDevice({ status: DeviceStatus.OFFLINE, otaFailureCount: 1 }),
-      );
-
-      await service.onOtaStatus(makeOtaPayload({ status: 'error' }));
-
-      expect(mockPrisma.device.update).toHaveBeenCalledWith({
-        where: { deviceId: 'reactor-001' },
-        data: {
-          status: DeviceStatus.OFFLINE,
-          otaFailureCount: { increment: 1 },
-        },
-        include: { config: true },
+    it('skipped + lastSeen stale → OFFLINE', async () => {
+      const stale = new Date(Date.now() - 400_000);
+      mockPrisma.device.findUnique.mockResolvedValueOnce({
+        id: 'db-id-1',
+        lastSeenAt: stale,
+        status: DeviceStatus.UPDATING,
       });
-      expect(mockGateway.emitDeviceUpdate).toHaveBeenCalledTimes(1);
-    });
-
-    it('skipped → OFFLINE, sin campos de firmware ni contador de error', async () => {
-      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
       mockPrisma.device.update.mockResolvedValue(
-        makeDevice({ status: DeviceStatus.OFFLINE }),
+        makeDevice({ status: DeviceStatus.OFFLINE, lastSeenAt: stale }),
       );
 
-      await service.onOtaStatus(makeOtaPayload({ status: 'skipped' }));
+      await service.applyOtaDeviceStatus(tx as never, {
+        deviceId: 'reactor-001',
+        updateId: 'upd-1',
+        rawStatus: 'skipped',
+        deployResult: {
+          kind: 'applied',
+          deploymentId: 'd',
+          firmwareId: 'f',
+          previousStatus: 'DOWNLOADING',
+          newStatus: 'GATE_SKIPPED' as never,
+          terminal: true,
+          mapped: 'GATE_SKIPPED',
+        },
+      });
 
       expect(mockPrisma.device.update).toHaveBeenCalledWith({
         where: { deviceId: 'reactor-001' },
@@ -623,20 +713,62 @@ describe('DevicesService', () => {
       });
     });
 
-    it('status en mayúsculas es tratado igual (case-insensitive)', async () => {
-      mockPrisma.device.findUnique.mockResolvedValueOnce({ id: 'db-id-1' });
+    it('noop obsolete_non_terminal no escribe UPDATING', async () => {
+      mockPrisma.device.findUnique.mockResolvedValueOnce({
+        id: 'db-id-1',
+        lastSeenAt: new Date(),
+        status: DeviceStatus.ONLINE,
+      });
+
+      const result = await service.applyOtaDeviceStatus(tx as never, {
+        deviceId: 'reactor-001',
+        updateId: 'upd-old',
+        rawStatus: 'downloading',
+        deployResult: { kind: 'noop', reason: 'obsolete_non_terminal' },
+      });
+
+      expect(result).toBeNull();
+      expect(mockPrisma.device.update).not.toHaveBeenCalled();
+    });
+
+    it('success con firmwareVersion → presencia + campos firmware', async () => {
+      const fresh = new Date();
+      mockPrisma.device.findUnique.mockResolvedValueOnce({
+        id: 'db-id-1',
+        lastSeenAt: fresh,
+        status: DeviceStatus.UPDATING,
+      });
+      tx.firmwareRelease.findUnique.mockResolvedValue({ version: '1.2.3' });
       mockPrisma.device.update.mockResolvedValue(
-        makeDevice({ status: DeviceStatus.UPDATING }),
+        makeDevice({ status: DeviceStatus.ONLINE, appliedFirmwareVersion: '1.2.3' }),
       );
 
-      // El firmware puede enviar "DOWNLOADING" — debe mapearse a UPDATING
-      await service.onOtaStatus(makeOtaPayload({ status: 'DOWNLOADING' }));
+      await service.applyOtaDeviceStatus(tx as never, {
+        deviceId: 'reactor-001',
+        updateId: 'upd-1',
+        rawStatus: 'success',
+        firmwareVersion: '1.2.3',
+        deployResult: {
+          kind: 'applied',
+          deploymentId: 'd',
+          firmwareId: 'fw-1',
+          previousStatus: 'PENDING_CONFIRMATION',
+          newStatus: 'CONFIRMED' as never,
+          terminal: true,
+          mapped: 'CONFIRMED',
+        },
+      });
 
-      expect(mockPrisma.device.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: { status: DeviceStatus.UPDATING },
-        }),
-      );
+      expect(mockPrisma.device.update).toHaveBeenCalledWith({
+        where: { deviceId: 'reactor-001' },
+        data: {
+          status: DeviceStatus.ONLINE,
+          appliedFirmwareVersion: '1.2.3',
+          lastOtaAt: expect.any(Date),
+          otaFailureCount: 0,
+        },
+        include: { config: true },
+      });
     });
   });
 

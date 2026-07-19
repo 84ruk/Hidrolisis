@@ -8,6 +8,23 @@ type StatusInput = {
   lastSeenAt: Date | null;
 };
 
+/**
+ * Presencia desde lastSeenAt (sin sticky UPDATING).
+ * Usado tras OTA terminal / reconcile T047.
+ */
+export function resolvePresenceStatus(
+  lastSeenAt: Date | null,
+  nowMs: number = Date.now(),
+): DeviceStatus {
+  if (!lastSeenAt) {
+    return DeviceStatus.OFFLINE;
+  }
+  const diffMs = nowMs - lastSeenAt.getTime();
+  if (diffMs < ONLINE_THRESHOLD_MS) return DeviceStatus.ONLINE;
+  if (diffMs < STALE_THRESHOLD_MS) return DeviceStatus.STALE;
+  return DeviceStatus.OFFLINE;
+}
+
 /** Calcula status en runtime desde lastSeenAt; preserva UPDATING de BD. */
 export function computeDeviceStatus(
   device: StatusInput,
@@ -16,12 +33,5 @@ export function computeDeviceStatus(
   if (device.status === DeviceStatus.UPDATING) {
     return DeviceStatus.UPDATING;
   }
-  if (!device.lastSeenAt) {
-    return DeviceStatus.OFFLINE;
-  }
-
-  const diffMs = nowMs - device.lastSeenAt.getTime();
-  if (diffMs < ONLINE_THRESHOLD_MS) return DeviceStatus.ONLINE;
-  if (diffMs < STALE_THRESHOLD_MS) return DeviceStatus.STALE;
-  return DeviceStatus.OFFLINE;
+  return resolvePresenceStatus(device.lastSeenAt, nowMs);
 }

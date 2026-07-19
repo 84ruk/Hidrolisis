@@ -30,6 +30,19 @@ export function isOtaDeployTerminal(status: string): boolean {
   return TERMINAL.has(status);
 }
 
+/** En vuelo: Device.status = UPDATING. */
+export const OTA_IN_FLIGHT_STATUSES = [
+  'PENDING',
+  'DOWNLOADING',
+  'VERIFYING',
+  'APPLYING',
+  'PENDING_CONFIRMATION',
+] as const;
+
+export function isOtaDeployInFlight(status: string): boolean {
+  return (OTA_IN_FLIGHT_STATUSES as readonly string[]).includes(status);
+}
+
 /** Éxito de update (device appliedFirmwareVersion). */
 export function isOtaDeploySuccess(status: string): boolean {
   return status === 'CONFIRMED' || status === 'SUCCESS';
