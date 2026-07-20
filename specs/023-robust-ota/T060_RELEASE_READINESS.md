@@ -71,7 +71,7 @@ Aplicar en orden (`prisma migrate deploy`). Lab local: **up to date** (2026-07-1
 | Audit control plane | `ota-rollout-audit.ts` + tests; metadata sin secretos |
 | Audit deploy/dispatch | logs con `updateId`/`deviceId`; sealed payload no en HTTP/audit |
 
-**Residual documental:** **T012** sigue abierta (TTL token afinable vs ventana manifest). Confirm remota 15 min y frescura ≤ 90 s ya fijadas por T025/T014.
+**Residual documental:** Timeouts T012 **cerrados** (`OTA_TIMEOUTS_T012.md`). Pendiente ops: **W1/W2** + HIL/producción (T061).
 
 ---
 

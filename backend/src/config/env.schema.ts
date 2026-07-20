@@ -124,14 +124,15 @@ export const envSchema = Joi.object({
     then: Joi.string().uri().required(),
     otherwise: Joi.string().uri().default('http://localhost:3001'),
   }),
-  // Tiempo de expiración del token de descarga OTA en minutos.
-  OTA_TOKEN_EXPIRY_MINUTES: Joi.number().integer().min(5).default(60),
+  // Tiempo de expiración del token de descarga OTA (minutos). T012: default 15;
+  // MUST ≤ OTA_MANIFEST_WINDOW_MINUTES (cap runtime en computeOtaDownloadDeadlines).
+  OTA_TOKEN_EXPIRY_MINUTES: Joi.number().integer().min(5).default(15),
   // Ventana de confirmación remota tras PENDING_CONFIRMATION (ADR-B1 §7 / T025).
   // Default 15 min. timed_out ≠ rollback garantizado.
   OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES: Joi.number().integer().min(1).default(15),
   // Intervalo del watchdog que marca timed_out (mín. 10 s; default 60 s).
   OTA_CONFIRM_WATCHDOG_INTERVAL_MS: Joi.number().integer().min(10_000).default(60_000),
-  // Manifest firmado (023 T032): ventana issuedAt→expiresAt (ADR-B1 §7: 15 min).
+  // Manifest firmado (023 T032 / T012): ventana issuedAt→expiresAt = 15 min.
   OTA_MANIFEST_WINDOW_MINUTES: Joi.number().integer().min(1).default(15),
   OTA_MANIFEST_KEY_ID: Joi.string().default('root-test-1'),
   OTA_MANIFEST_CHANNEL: Joi.string().default('stable'),

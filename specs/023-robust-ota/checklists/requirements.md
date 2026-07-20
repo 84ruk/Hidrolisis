@@ -56,8 +56,7 @@ Leyenda: `[x]` = satisfecho con evidencia | `[ ]` = pendiente | `[N/A]` = fuera 
 - [x] CHK032 Healthcheck local antes de markBootValid; MUST NOT depender de MQTT/Wi‑Fi
 - [x] CHK033 Desconocido/fallo local → no markBootValid
 - [x] CHK035 Confirmación remota posterior/separada; `timed_out` = remoto no confirmado ≠ rollback garantizado
-- [x] CHK034 Timeouts (decisión/contrato): confirm remota 15 min (T025); frescura elegibilidad ≤ 90 s (T014); TTL token aún afinable (T012 residual) — enforce frescura/gates = T040–T045
-
+- [x] CHK034 Timeouts (decisión/contrato T012): confirm remota 15 min; frescura ≤ 90 s; manifest/token 15 min (token ≤ window); HTTP 60 s inactivity ≠ techo total — `OTA_TIMEOUTS_T012.md`
 ## Gates operativos
 
 - [x] CHK040 Backend solicita solo si idle + fresco según `receivedAt` server-side (≤ 90 s) — enforce T041/T042 + `ota-eligibility-gate.spec.ts`
@@ -88,7 +87,7 @@ Leyenda: `[x]` = satisfecho con evidencia | `[ ]` = pendiente | `[N/A]` = fuera 
 - [x] CHK070 Algoritmo de firma elegido y documentado (ECDSA P-256)
 - [x] CHK071 Librería de firma elegida (node:crypto + mbedTLS)
 - [x] CHK072 Serialización canónica congelada (líneas + artifactRef)
-- [x] CHK073 Timeouts: confirm remota 15 min; frescura ≤ 90 s; HTTP inactivity; TTL token residual T012
+- [x] CHK073 Timeouts: confirm remota 15 min; frescura ≤ 90 s; manifest/token 15 min (T012); HTTP inactivity 60 s
 - [x] CHK074 Fuente autoritativa idle edge congelada — `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md`; enforce T040–T045
 - [x] CHK075 Verify mbedTLS del vector golden en lab — `pio test -e native -f test_ota_manifest_verify` PASS
 - [x] CHK076 Prueba controlada rollback en ESP32-S3 no productivo
@@ -117,5 +116,5 @@ Leyenda: `[x]` = satisfecho con evidencia | `[ ]` = pendiente | `[N/A]` = fuera 
 |---------|-------|
 | Ítems `[x]` | todos los CHK listados arriba |
 | Ítems `[ ]` abiertos en este archivo | **0** |
-| Residual fuera de checklist | **T012** (TTL token); **W1/W2**; HIL eléctrico; ops productivas (ver T061) |
+| Residual fuera de checklist | **W1/W2**; HIL eléctrico; ops productivas (ver T061) |
 | Status | **PASS** (requisitos 023) · **NO-GO** producción / W1+ |

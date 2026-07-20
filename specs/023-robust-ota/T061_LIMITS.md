@@ -25,7 +25,7 @@ Referencias: `T060_RELEASE_READINESS.md` §0 · `AGENTS.md` · `checklists/requi
 
 | Área | Por qué el NO-GO sigue |
 |------|------------------------|
-| **T012** | TTL de token de descarga aún afinable vs ventana de manifest; no congelar “prod defaults” sin decisión |
+| **T012** | **Cerrado** — `OTA_TIMEOUTS_T012.md` (token ≤ manifest = 15 min default) |
 | **W1 / W2** | Cohorte multi-device, promote manual, OK humano, potencia aislada; W0 de 1 DUT no sustituye |
 | **Validación eléctrica / HIL** | Arranque bajo carga, heaters/pumps, paradas, interferencia EMI, brownout real — no cubiertos por Jest/native OTA |
 | **Operaciones productivas** | SOP, LOTO, turnos, on-call, ventanas de mantenimiento, rollback con stock de imagen, comunicación a planta |
@@ -62,7 +62,7 @@ Retirar el NO-GO de **producción** o de una wave exige **todos** los aplicables
 3. Migraciones T060 §2 aplicadas con backup; smoke sin fan-out.
 4. Evidencia de **validación eléctrica / HIL** (o waiver firmado con riesgo aceptado) para el perfil de máquina en alcance.
 5. SOP operativo: pause/unblock (T053), recovery `versionInt` > floor (T015), contactos on-call.
-6. T012 resuelto o waiver explícito del TTL token.
+6. T012 resuelto (`OTA_TIMEOUTS_T012.md`) — o waiver explícito si se reabre.
 7. Autorización humana que cite este documento y declare el alcance (piloto N devices / planta / solo W1 lab).
 
 **MUST NOT:** retirar NO-GO solo porque CI está verde o el checklist está en PASS.

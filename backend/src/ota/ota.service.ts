@@ -52,6 +52,7 @@ import {
   parseOtaTriggerPayloadPlain,
   type OtaTriggerPayloadPlain,
 } from './ota-trigger-payload';
+import { computeOtaDownloadDeadlines } from './ota-timeouts.policy';
 import {
   evaluateOtaEligibilityGate,
   type OtaEligibilityValue,
@@ -757,11 +758,12 @@ export class OtaService implements OnModuleInit {
 
     const plainToken = randomBytes(32).toString('hex');
     const tokenHash = createHash('sha256').update(plainToken).digest('hex');
-    const windowMs = this.manifestWindowMinutes * 60_000;
-    const issuedAt = now;
-    const expiresAt = new Date(now.getTime() + windowMs);
-    const tokenTtlMs = Math.min(this.tokenExpiryMinutes * 60_000, windowMs);
-    const tokenExpiresAt = new Date(now.getTime() + tokenTtlMs);
+    const deadlines = computeOtaDownloadDeadlines({
+      now,
+      manifestWindowMinutes: this.manifestWindowMinutes,
+      tokenExpiryMinutes: this.tokenExpiryMinutes,
+    });
+    const { issuedAt, manifestExpiresAt: expiresAt, tokenExpiresAt } = deadlines;
 
     // create sin sealed primero para tener deployment.id como AAD del seal
     const deployment = await db.otaDeployment.create({

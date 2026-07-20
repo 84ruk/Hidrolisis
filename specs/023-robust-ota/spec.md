@@ -289,7 +289,7 @@ Estados de deployment (backend; edge reporta eventos que alimentan transiciones)
 
 Residual explícito hasta nueva autorización humana:
 
-- **T012** — TTL token afinable vs ventana manifest.
+- **T012** — **Cerrado** (`OTA_TIMEOUTS_T012.md`): token ≤ manifest 15 min; HTTP 60 s ≠ techo total.
 - **W1 / W2** — canary multi-device con OK humano; fuera de alcance actual.
 - **Validación eléctrica / HIL** — no sustituida por tests OTA unitarios/e2e de lab.
 - **Operaciones productivas** — SOP/LOTO/on-call fuera de este feature.

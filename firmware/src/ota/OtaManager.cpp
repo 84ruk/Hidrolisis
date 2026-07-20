@@ -28,8 +28,8 @@
 // Tamaño del buffer de descarga. 4 KB es razonable para ESP32 con heap limitado.
 static constexpr size_t OTA_CHUNK_SIZE = 4096;
 
-// Timeout HTTP para la descarga del firmware (ms). 60 s es conservador para
-// firmwares de ~1.9 MB sobre WiFi doméstico.
+// Timeout HTTP: conexión/inactividad entre lecturas (T012 / OTA_TIMEOUTS_T012.md).
+// NO es techo total de descarga — firmwares ~1–2 MB en WiFi lento siguen OK si hay progreso.
 static constexpr int OTA_HTTP_TIMEOUT_MS = 60000;
 
 void OtaManager::setEligibilitySources(ReactorFSM* fsm,

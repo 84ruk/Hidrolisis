@@ -36,10 +36,9 @@
   - **Artefacto:** ADR-B1 §3 + `vectors/GOLDEN_ECDSA_P256_V1.md` (campos incl. `artifactRef`; orden fijo `name=value\n`)
   - **Detenerse si:** el material firmado omite campos obligatorios ADR-B1 §3.1
 
-- [ ] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
+- [x] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
   - **Gate:** T003 OK
-  - **Nota:** ADR-B1 propone 15 min manifest/token y 15 min confirm remota; **frescura de elegibilidad** documentada en T014 (**≤ 90 s** sobre `receivedAt`) — ver `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md`. T012 **sigue abierta**: TTL token (default 60) aún afinable vs ventana manifest; este ítem no se cierra solo por la nota de frescura.
-  - **Hecho (parcial T025):** confirmación remota → `timed_out` = **15 min** (`OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES`, ADR-B1 §7).
+  - **Hecho (2026-07-19):** `OTA_TIMEOUTS_T012.md` + `ota-timeouts.policy.ts` — frescura **90 s** (T014); confirm remota **15 min** (T025); manifest window **15 min**; token TTL **≤ window**, default **15** (antes default 60); HTTP **60 s inactivity ≠ techo total**; replay = ventana absoluta + updateId; lab ~1 MB cabe con margen en red lenta
   - **Detenerse si:** se copian números “de ejemplo” sin justificación; o se usa hora del ESP32 para frescura backend; o `timed_out` se interpreta como rollback garantizado; o HTTP 60 s se trata como techo total de descarga
 
 - [x] **T013** — Definir anclaje inmutable de raíz y rotación (cadena de confianza; NVS solo secundario verificado)

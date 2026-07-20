@@ -162,15 +162,17 @@ Anti-rollback de políticas: rechazar `versionInt` no **estrictamente superior**
 
 ---
 
-## Decision 7 — Tiempos (propuestas; no congelar frescura aún)
+## Decision 7 — Tiempos (**ADOPTADO T012** + T014/T025)
 
-| Parámetro | Propuesta | Estado |
-|-----------|-----------|--------|
-| Manifest window (`expiresAt − issuedAt`) | **15 min**, sujeto a `time_valid` | Propuesta — OK humano para hardcode |
-| Token download TTL | **15 min** (≤ window manifest), sujeto a `time_valid` | Propuesta (hoy env default 60) |
-| Frescura idle backend | **No fijar 120 s** hasta registrar cadencia real | Heartbeat firmware actual: `HEARTBEAT_INTERVAL_MS = 30000` en `main.cpp`; rate-limit broker path 5 s; debounce WS 60 s. Multiplicador de frescura = **decisión humana** tras medir `receivedAt` en ops |
-| Confirmación remota → `timed_out` | **15 min** | **Adoptado T025** (`OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES`; ≠ rollback) |
-| HTTP client | **60 s = timeout de conexión/inactividad**, **no** techo total de descarga | Corrección normativa vs F6-A (`setTimeout(60000)` hoy — reinterpretar/ajustar en impl) |
+| Parámetro | Valor | Estado |
+|-----------|-------|--------|
+| Manifest window (`expiresAt − issuedAt`) | **15 min**, sujeto a `time_valid` | **Adoptado T012** (`OTA_MANIFEST_WINDOW_MINUTES`) |
+| Token download TTL | **≤ window**; default **15 min** | **Adoptado T012** (`OTA_TOKEN_EXPIRY_MINUTES`; cap `min(token, window)`) |
+| Frescura idle backend | **≤ 90 s** sobre `receivedAt` | **Adoptado T014** |
+| Confirmación remota → `timed_out` | **15 min** | **Adoptado T025** |
+| HTTP client | **60 s = timeout de conexión/inactividad**, **no** techo total de descarga | **Adoptado T012** / firmware |
+
+Detalle: `OTA_TIMEOUTS_T012.md`.
 
 ---
 
