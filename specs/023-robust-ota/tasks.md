@@ -38,8 +38,7 @@
 
 - [x] **T012** — Fijar timeouts: frescura (`receivedAt` backend), confirmación **remota**, TTL token
   - **Gate:** T003 OK
-  - **Nota:** ADR-B1 propone 15 min manifest/token y 15 min confirm remota; **frescura no fijar** hasta medir cadencia (heartbeat FW actual 30 s)
-  - **Hecho (parcial T025):** confirmación remota → `timed_out` = **15 min** (`OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES`, ADR-B1 §7). Frescura idle y TTL token (hoy default 60) **siguen abiertos**.
+  - **Hecho (2026-07-19):** `OTA_TIMEOUTS_T012.md` + `ota-timeouts.policy.ts` — frescura **90 s** (T014); confirm remota **15 min** (T025); manifest window **15 min**; token TTL **≤ window**, default **15** (antes default 60); HTTP **60 s inactivity ≠ techo total**; replay = ventana absoluta + updateId; lab ~1 MB cabe con margen en red lenta
   - **Detenerse si:** se copian números “de ejemplo” sin justificación; o se usa hora del ESP32 para frescura backend; o `timed_out` se interpreta como rollback garantizado; o HTTP 60 s se trata como techo total de descarga
 
 - [x] **T013** — Definir anclaje inmutable de raíz y rotación (cadena de confianza; NVS solo secundario verificado)
@@ -47,12 +46,14 @@
   - **Artefacto:** ADR-B1 §8 — raíz embebida = fase intermedia (no adversario físico); Secure Boot = requisito industrial separado
   - **Detenerse si:** rotación requiere reflash masivo sin plan recovery; o NVS se trata como raíz equivalente
 
-- [ ] **T014** — Definir fuente autoritativa del snapshot edge “idle” (estado local idle/active/unknown)
+- [x] **T014** — Definir fuente autoritativa del snapshot edge “idle” (estado local idle/active/unknown)
   - **Gate:** T003 OK; coordinación explícita con dueños de telemetría/026 **sin** implementar Modbus aquí
+  - **Hecho:** `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md` — `otaEligibility` idle\|active\|unknown; edge = fuente; backend conserva/`receivedAt`; frescura ≤ 90 s; revalidación local antes de `Update.begin`; razones estables; solo lectura (no Modbus/021/órdenes).
   - **Detenerse si:** se propone `Device.agitatorIntentActive` sin diseño; o se usa `sensorMode` como gate de movimiento; o el edge “autoriza frescura” con su RTC
 
-- [ ] **T015** — [P] Documentar recovery downgrade policy (o confirmar prohibición permanente)
+- [x] **T015** — [P] Documentar recovery downgrade policy (o confirmar prohibición permanente)
   - **Gate:** T003 OK; cadena de confianza T013
+  - **Hecho:** `OTA_RECOVERY_VERSION_POLICY.md` — OTA remota (incl. recovery) solo `versionInt` estrictamente mayor al floor `ConfirmedOtaState`; sin borrar/reducir floor por red; corrección = imagen superior; excepción = USB/UART + bitácora + integridad + reconcile explícito; sin factory/Secure Boot aún.
   - **Detenerse si:** se permite downgrade en impl antes de cerrar esta decisión
 
 **Checkpoint 023-B**: decisiones documentadas; aún sin obligación de código.
@@ -88,7 +89,7 @@
 
 - [x] **T025** — Backend watchdog → `timed_out` = remoto no confirmado (valor de T012); no inferir rollback automático
   - **Gate:** T022, T012
-  - **Hecho:** `OtaService.expirePendingConfirmations` + `pendingConfirmationAt`; timeout 15 min ADR-B1; detail `remote_confirmation_timed_out`; no `otaFailureCount` / no afirma rollback. Migración `20260719114500_ota_pending_confirmation_at` (local OK; prod solo con orden humana).
+  - **Hecho:** timeout 15 min ADR-B1; detail `remote_confirmation_timed_out`; no `otaFailureCount` / no afirma rollback. Migración `20260719114500_ota_pending_confirmation_at` (local OK; prod solo con orden humana). **T047:** mutación movida a `OtaConfirmationWatchdog` → `OtaStatusCoordinator.applyWatchdogTimeout`; `OtaService` solo lista vía `findExpiredPendingConfirmations`.
   - **Detenerse si:** timeout hardcodeado distinto al documentado; o `timed_out` se documenta como “device rolled back”
 
 - [x] **T026** — E2E: confirmación OK; timeout; regresión sin MQTT de movimiento
@@ -122,71 +123,128 @@
 
 - [x] **T034** — E2E/contrato: deviceId mismatch; expiry; versionInt ≤ confirmed; lab key alignment
   - **Gate:** T032–T033
-  - **Hecho (lab 2026-07-19):** e2e firmado + alignment FILE/lab.h; ConfirmedOtaState floor ejercido (10002). deviceId/expiry unit+e2e previos. Downgrade recovery sigue fuera (T015).
+  - **Hecho (lab 2026-07-19):** e2e firmado + alignment FILE/lab.h; ConfirmedOtaState floor ejercido (10002). deviceId/expiry unit+e2e previos. Política anti-downgrade remota: T015 / `OTA_RECOVERY_VERSION_POLICY.md`.
   - **Detenerse si:** downgrade aceptado antes de T015
 ---
 
 ## Phase 4 — Gates operativos (impl)
 
-- [ ] **T040** — Autorizar slice “gates idle/fresco”
+- [x] **T040** — Autorizar slice “gates idle/fresco”
   - **Gate:** T014; OK humano
+  - **Hecho (T040.2, 2026-07-19):** matriz FSM/señales + invalidación fail-closed de snapshot + precedencia congeladas en `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md`; commit documental de autorización.
   - **Detenerse si:** se implementa `agitatorIntentActive` sin decisión T014; o se edita lógica Modbus 026
 
-- [ ] **T041** — [P] Tests backend: idle fresco → trigger; activo/viejo/desconocido → `gate_skipped`
+- [x] **T040a** — Función pura de derivación edge (`otaEligibility`) + tests native
+  - **Gate:** T040 (autorización del slice) + matriz T040.2 en `OTA_ELIGIBILITY_SNAPSHOT_DECISION.md` §6
+  - **Alcance:** solo firmware puro + `firmware/test/…` native; sin Prisma, NestJS, MQTT ACL, 021 ni 026
+  - **Contrato:** enum `ReactorState` (nunca `reactorStateStr`); `idle` ⇒ `reasons []`; `active`/`unknown` ⇒ ≥1 razón; commissioning → `active` + `commissioning_active` (+ `edge_state_active` si proceso/salida activa); no emitir `agitator_intent_active` hasta path 026 real
+  - **Hecho (2026-07-19):** `OtaEligibility.h` + `test_ota_eligibility` — 19 native tests PASSED. Sin wire a HB/`main.cpp` aún.
+  - **Detenerse si:** se inventa idle para PRECHECK; se usa string de estado; se toca Modbus/021/026
+
+- [x] **T041** — [P] Tests backend: idle fresco → trigger; activo/viejo/desconocido → `gate_skipped`
   - **Gate:** T040
+  - **Nota:** T041 permanece como tests backend del gate; **no** se renombra. T040a es subtarea edge/native paralela bajo el mismo slice.
+  - **Hecho (2026-07-19):** `test/unit/ota-eligibility-gate.spec.ts` — RED verified pre-T042: 2 PASS / 3 expected gate failures (active, unknown, stale); deterministic 90 s boundary. Sin módulo productivo de gate; enforce/persistencia/tenant = T042.
   - **Detenerse si:** gate usa solo `sensorMode` como idle
 
-- [ ] **T042** — Backend: enforce gate antes de publish trigger + tenant isolation
+- [x] **T042** — Backend: enforce gate antes de publish trigger + tenant isolation
   - **Gate:** T041
+  - **Contrato snapshot (T040.2):** heartbeat sin campo o con elegibilidad inválida **invalida de inmediato** el snapshot OTA previo (no conserva `idle` anterior); `lastSeenAt` se actualiza igual
+  - **Hecho (2026-07-19):** 95 PASS; T041 gate 5/5 PASS; Prisma validate PASS; snapshot fail-closed, tenant isolation y zero-MQTT gate skip
   - **Detenerse si:** ADMIN cross-tenant puede deploy
 
-- [ ] **T043** — [P] Tests firmware: revalidación local → `GATE_SKIPPED` sin flash
-  - **Gate:** T040
+- [x] **T043** — [P] Tests firmware: revalidación local → `GATE_SKIPPED` sin flash
+  - **Gate:** T040 (y preferible T040a para reutilizar la función pura)
+  - **Hecho (2026-07-19):** 11 native PASS; pre-Update.begin contract; TOCTOU idle→active skips with zero begin calls
   - **Detenerse si:** skip no es fail-closed
 
-- [ ] **T044** — Firmware: revalidar gates; `sensorMode` bloqueo adicional opcional
+- [x] **T044** — Firmware: revalidar gates; `sensorMode` bloqueo adicional opcional
   - **Gate:** T043
+  - **Hecho (2026-07-19):** gate pre-Update.begin; OtaEligibility::derive; skipped+detail; pio run -e dev SUCCESS; T040a/T043 native PASS
   - **Detenerse si:** sensorMode se documenta como gate de movimiento
 
-- [ ] **T045** — Post-update: limpiar intención de agitación; prohibir auto-resume (contrato + test)
+- [x] **T045** — Post-update: limpiar intención de agitación; prohibir auto-resume (contrato + test)
   - **Gate:** T044
+  - **Hecho (2026-07-19):** post-update no-auto-resume contract; 2/2 post-update boot PASS; 2/2 actuator safe-begin PASS
   - **Detenerse si:** se reanuda setpoint no-cero tras OTA automáticamente
+
+- [x] **T046** — Firmware: publicar otaEligibility (+ reasons) en heartbeat existente
+  - **Gate:** T045 (contratos T040a / T042)
+  - **Alcance:** edge only; topic/QoS/ACL heartbeat sin cambio; reutilizar `OtaEligibility::derive` + collector compartido; fail-closed `unknown`+`edge_state_unknown` si fuentes null o `!runtimeReady`; no publicar `receivedAt` (lo genera T042)
+  - **Hecho (2026-07-19):** 6/6 heartbeat eligibility native PASS; 19/19 eligibility PASS; 11/11 local revalidate PASS; dev build PASS; max payload 396/512 B
+  - **Detenerse si:** se publica `idle` sin sources; se toca Prisma/ACL/021/026; se inventa `receivedAt` en edge
+
+- [x] **T047** — Backend: reconciliar `Device.status` tras OTA terminal (sin carrera UPDATING sticky)
+  - **Gate:** T042; OK humano T047a (sin `forwardRef`; sin migración)
+  - **Diseño:** `PerDeviceAsyncQueue` + `FOR UPDATE`; `OtaStatusCoordinator` único `@OnEvent(OTA_STATUS)`; `OtaConfirmationWatchdog` separado; `applyOtaStatus` / `applyOtaDeviceStatus` misma `Prisma.TransactionClient`; presencia-aware post-terminal; HB `reconcileStickyUpdating`; 2ª réplica watchdog no-op si ya no `PENDING_CONFIRMATION`
+  - **Hecho (2026-07-19):** ciclo `OtaService` ↔ coordinator eliminado; tests cola/coordinator/watchdog; e2e T026 vía watchdog
+  - **Detenerse si:** se introduce `forwardRef`; transacciones independientes entre deployment y device; o se “arregla” sticky solo con SQL manual
+
+- [x] **T048** — Firmware: perfil OTA piloto sensorless (`AllowCommissioningWhenOtherwiseIdle`)
+  - **Gate:** T044, T046; OK humano
+  - **Regla:** Normal = commissioning bloquea OTA. Piloto firmado (`lab_ota_sensorless` + `PILOT_SENSORLESS_OTA=1`) = commissioning puede ser `idle` solo si FSM IDLE/COMPLETE, heater OFF, pump inactiva, runtime listo. Fail-closed si proceso/salida/fuente nula/estado desconocido. Excepción **solo** compile-time (no MQTT/backend/NVS).
+  - **Hecho (2026-07-19):** `CommissioningPolicy` en derive; `deriveFromSources` compartido HB+gate; env PlatformIO `lab_ota_sensorless`; contrato §6 actualizado; tests native T048
+  - **Detenerse si:** se oculta commissioning poniendo `false`; se habilita en `dev`/`prod`/`lab_ota_signed`; o se configura por MQTT/NVS
+
+- [x] **T049** — Firmware: `pumpMqtt` mid-OTA + sesión no reentrante (TOCTOU / concurrencia MQTT)
+  - **Gate:** T044, T048; OK humano; ver `T049_MQTT_PUMP_DURING_OTA_REVIEW.md`
+  - **Por qué no es T048:** `pumpMqtt()` cambia comportamiento productivo (drenar MQTT desde el callback OTA bloqueante). Es slice de concurrencia, no solo política piloto.
+  - **Alcance:**
+    - Ventana `pumpMqtt` pre-`Update.begin` + revalidación mid-download
+    - `OtaSessionGate`: segundo `ota/trigger` → `skipped`/`ota_in_progress` sin otra descarga
+    - START/STOP (command path) atendibles durante descarga; no inician OTA
+    - Piloto: commissioning + fase/salida activa → razón primaria `edge_state_active`
+    - Evidencia lab: camino permitido 1.0.5 (idle→CONFIRMED) ≠ TOCTOU; TOCTOU PASS = 1.0.5→1.0.6 skip `edge_state_active`
+  - **Hecho (2026-07-19):** pump commands-only; `OtaSessionGate` RAII; ingress bloquea config/credentials/ota; native 9/9 session_gate; TOCTOU lab PASS; OK humano
+  - **Detenerse si:** se permite OTA concurrente/recursiva; se toca 021/026/backend ACL; o se confunde apply 1.0.5 con PASS de carrera
 
 ---
 
 ## Phase 5 — Canary, ACL, idempotencia, recovery (impl)
 
-- [ ] **T050** — Autorizar slice rollout/recovery
-  - **Gate:** T026 o T034 según dependencia acordada; OK humano
-  - **Detenerse si:** rollout incluye cambios UI cosméticos no pedidos
+- [x] **T050** — Autorizar slice rollout/recovery (precheck + definición Phase 5)
+  - **Gate:** Phase 4/4b cerrada (`68b8e1d`); OK humano sobre `PHASE5_ROLLOUT_RECOVERY_DECISION.md`
+  - **Hecho (2026-07-19):** artefacto T050 aprobado con fixes: cohorte congelada + W1 determinista; contabilidad + `BLOCKED`; exclusión mutua DB; pause semántica; recovery `versionInt`>floor + evidencia de desbloqueo. **T051 autorizado.** Sin despliegue masivo.
+  - **Detenerse si:** rollout incluye UI cosméticos; se autoriza flota completa sin canary; o se toca 021/026 en el precheck
 
-- [ ] **T051** — [P] Tests ACL MQTT OTA + idempotencia redeploy/`updateId`
-  - **Gate:** T050
-  - **Detenerse si:** se debilitan ACL existentes
+- [x] **T051** — [P] Modelo rollout + exclusión mutua DB + tests (+ audit control plane)
+  - **Gate:** T050 `[x]` · **autorizado** · OK humano fixes + audit
+  - **Contrato:** `PHASE5_ROLLOUT_RECOVERY_DECISION.md` §6; precheck `T051_ROLLOUT_PRECHECK.md`
+  - **Hecho (2026-07-19):** `OtaRollout`/`Membership` + unique parcial RUNNING/tenant; FSM + unblock; create tx tenant+isAllowed; e2e concurrent PASS; audit durable create/start/pause/resume/promote/cancel/unblock (`rolloutId`+`tenantId`+actor; `reason` en unblock); **cero** MQTT fan-out. Wire deploy←membership = T052.
+  - **Detenerse si:** se debilitan ACL; exclusión solo en API; triggers masivos; audit con secretos
 
-- [ ] **T052** — Canary + pause/resume + audit (`updateId`, version, device, tenant, reason)
-  - **Gate:** T051
-  - **Detenerse si:** audit contiene token de download o secretos
+- [x] **T052** — Dispatcher canary: membership → deployment → trigger
+  - **Gate:** T051 `[x]`; OK humano `T052_DISPATCHER_DESIGN.md` §11 **aprobado**
+  - **Impl test-first (2026-07-19):** seams create/publish; outbox claim; bridge post-T047; flag **default false**
+  - **Review riesgos:** `triggerPayloadSealed` AES-GCM; `SECRETS_AT_REST_KEY` obligatorio en prod; create+CLAIMED atómico; bridge durable; maxInFlight CLAIMED∪non-terminal
+  - **W0 lab PASS (2026-07-19):** bitácora + evidencia `lab-runs/2026-07-19-t052-w0-{bitacora,evidence}.*` — updateId único CONFIRMED / FW 1.0.7; outbox PUBLISHED; device ONLINE; flag off; **sin W1/W2**
+  - **Detenerse si:** payload en claro; JWT-as-key en prod; huérfanos deployment; W1/W2; secretos en audit/logs/HTTP
 
-- [ ] **T053** — Runbook recovery: `timed_out` / `rolled_back` / stuck; procedimiento factory **referenciado** no implementado aquí
-  - **Gate:** T052
-  - **Detenerse si:** recovery exige Secure Boot burn en este slice
+- [x] **T053** — Runbook recovery: `TIMED_OUT` / `ROLLED_BACK` / `FAILED` / `GATE_SKIPPED` / stuck; evidencia de desbloqueo `BLOCKED`; factory **referenciado** (T015)
+  - **Gate:** T052 `[x]`
+  - **Hecho (2026-07-19):** `T053_RECOVERY_RUNBOOK.md`; tests pause/resume in-flight; claim PAUSED→null; bridge FAILED/TIMED_OUT/ROLLED_BACK/GATE_SKIPPED/CONFIRMED; replay mismo `updateId`
+  - **Contrato:** §4 — `versionInt` > floor; sin downgrade remoto
+  - **Detenerse si:** recovery exige Secure Boot burn o downgrade remoto
 
-- [ ] **T054** — Regresión explícita: 021 command path; no diffs Modbus/B-06/021
-  - **Gate:** T052
+- [x] **T054** — Regresión explícita: 021 command path; no diffs Modbus/B-06/021/026
+  - **Gate:** T052 + T053
+  - **Hecho (2026-07-19):** `ota-t054-021-regression.spec.ts` (handlers START/STOP/EMERGENCY_STOP; Phase5 sin diffs firmware command); `summarizeWaveCohortCounts` + `get` → `waveCohortCounts`/`inFlightCount`; evidencia W0 `uniqueUpdateIdCount=1`
+  - **Contrato:** §7 — solo tests/verificación; cero diffs 021/026
   - **Detenerse si:** cualquier cambio a 021 o handlers STOP heater/pump
 
 ---
 
 ## Phase 6 — Cierre documental
 
-- [ ] **T060** — Actualizar checklist requirements a PASS con evidencia de tests
-  - **Gate:** fases de impl acordadas completas
-  - **Detenerse si:** se marca DONE sin evidencia
+- [x] **T060** — Actualizar checklist requirements a PASS con evidencia de tests
+  - **Gate:** fases de impl acordadas completas (T001–T054; residual T012 documentado)
+  - **Hecho (2026-07-19):** `T060_RELEASE_READINESS.md` + `checklists/requirements.md` → **PASS** requisitos 023 con evidencia; criterios explícitos PR / migrate prod / rollback ops; W0 PASS; **NO-GO** W1/W2/producción; secretos (`SECRETS_AT_REST_KEY` prod-required, dispatch default false)
+  - **Detenerse si:** se marca DONE sin evidencia — *no aplica*; PASS ≠ planta lista (T061)
 
-- [ ] **T061** — Nota en AGENTS/spec: 023 no autoriza piloto/producción solo por OTA OK
-  - **Gate:** T060
-  - **Detenerse si:** se afirma “planta lista” por OTA robusta
+- [x] **T061** — Nota en AGENTS/spec: 023 no autoriza piloto/producción solo por OTA OK
+  - **Gate:** T060 `[x]` (`41b0e03`)
+  - **Hecho (2026-07-19):** `AGENTS.md` + `T061_LIMITS.md` + `spec.md` §16 + puntero en `plan.md`; residual T012 / W1+ / HIL eléctrico / ops productivas; condiciones §4 para retirar NO-GO; **sin** código ni despliegue
+  - **Detenerse si:** se afirma “planta lista” por OTA robusta — *norma: prohibido*
 
 ---
 
@@ -197,8 +255,15 @@ T001–T003 (023-A)
     └─ T010–T015 (023-B)
          ├─ T020–T026 (confirm/rollback)
          ├─ T030–T034 (manifest)  [needs T010–T013]
-         ├─ T040–T045 (gates)     [needs T014]
-         └─ T050–T054 (rollout)
+         ├─ T040 (authorize gates) [needs T014 + T040.2 matrix]
+         │    ├─ T040a (pure derive + native tests)
+         │    ├─ T041–T042 (backend gate tests + enforce)
+         │    ├─ T043–T046 (edge revalidate + eligibility HB)
+         │    ├─ T047 (Device.status reconcile / no sticky UPDATING)
+         │    ├─ T048 (piloto sensorless AllowCommissioningWhenOtherwiseIdle)
+         │    └─ T049 (pumpMqtt mid-OTA + OtaSessionGate / TOCTOU)
+         └─ T050 (PHASE5_ROLLOUT_RECOVERY_DECISION) → T051 [x]
+              → T052 (T052_DISPATCHER_DESIGN → impl tras OK) → T053–T054
               └─ T060–T061
 ```
 

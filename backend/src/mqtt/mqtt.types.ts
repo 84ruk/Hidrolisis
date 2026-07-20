@@ -48,6 +48,10 @@ export interface HeartbeatPayload {
   configVersion?: number;
   /** MAC address WiFi del ESP32. Usado para detección de conflictos de hardware. */
   macAddress?: string;
+  /** 023 T042: elegibilidad OTA del edge (idle|active|unknown). */
+  otaEligibility?: string;
+  /** 023 T042: razones estables; idle ⇒ []. */
+  otaEligibilityReasons?: string[];
 }
 
 /** Publicado por el ESP32 tras recibir y procesar un config push. */

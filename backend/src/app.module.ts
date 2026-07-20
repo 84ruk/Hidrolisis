@@ -17,6 +17,7 @@ import { AlertsModule } from './alerts/alerts.module';
 import { ProvisionModule } from './provision/provision.module';
 import { TenantsModule } from './tenants/tenants.module';
 import { OtaModule } from './ota/ota.module';
+import { PerDeviceAsyncQueueModule } from './common/per-device-async-queue.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { OtaModule } from './ota/ota.module';
       isGlobal: true,
       load: [appConfig],
     }),
+    PerDeviceAsyncQueueModule,
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ([

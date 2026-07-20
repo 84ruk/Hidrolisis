@@ -17,6 +17,7 @@
 #include "config/WifiCredentials.h"
 #include "provision/Provisioning.h"
 #include "ota/OtaManager.h"
+#include "ota/OtaEligibilitySignals.h"
 #include "ota/SafeIoBootstrap.h"
 #include "ota/OtaLocalHealthcheck.h"
 #include "ota/OtaBootConfirmOrder.h"
@@ -429,6 +430,11 @@ void setup() {
     Serial.println("[BOOT] 7 after sensors");
     delay(200);
 
+    // T044: fuentes de elegibilidad OTA vivas (post begin + sensorMode ya aplicado).
+    // runtimeReady no depende de Wi‑Fi/MQTT — solo de que FSM/actuadores existan.
+    ota.setEligibilitySources(&fsm, &heater, &pump);
+    ota.setRuntimeReady(true);
+
     // ── 4. MQTT ───────────────────────────────────────────────────────────────
     mqtt.setCommandHandler(handleCommand);
     mqtt.setConfigHandler(handleConfigPush);
@@ -536,12 +542,22 @@ void loop() {
     if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
         lastHeartbeatMs = now;
         if (mqtt.connected()) {
+            // T046/T048: misma política compile-time que el gate local T044.
+            const OtaEligibility::Result otaRes =
+                OtaEligibility::deriveFromSources(&fsm, &heater, &pump, true);
+            const char* eligibility = OtaEligibility::valueWire(otaRes.value);
+            const char* reasons[OtaEligibility::kMaxReasons] = {};
+            for (uint8_t i = 0; i < otaRes.reasonCount; ++i) {
+                reasons[i] = OtaEligibility::reasonWire(otaRes.reasons[i]);
+            }
             mqtt.publishHeartbeat(
                 FIRMWARE_VERSION,
                 ESP.getFreeHeap(),
                 now / 1000,
-                runtimeCfg.configVersion
-            );
+                runtimeCfg.configVersion,
+                eligibility,
+                reasons,
+                otaRes.reasonCount);
         }
     }
 

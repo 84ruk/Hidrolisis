@@ -1,6 +1,8 @@
 #include "MqttManager.h"
 #include "topics.h"
 #include "../config.h"
+#include "../ota/OtaEligibilitySignals.h"
+#include "../ota/OtaMqttPumpIngress.h"
 #include <time.h>
 
 // ─── Singleton estático ────────────────────────────────────────────────────────
@@ -51,6 +53,19 @@ void MqttManager::mqttCallback(char* topic, byte* payload, unsigned int length) 
             cmd[i] = '\0';
             _instance->_commandHandler(cmd, doc);
         }
+    } else if (_instance->_otaPumpIngress) {
+        // T049: mid-OTA pump — solo command. No config/credentials/ota.
+        ota_mqtt_pump::TopicKind kind = ota_mqtt_pump::TopicKind::Other;
+        if (topicStr == topicConfig(id)) {
+            kind = ota_mqtt_pump::TopicKind::Config;
+        } else if (topicStr == topicCredentials(id)) {
+            kind = ota_mqtt_pump::TopicKind::Credentials;
+        } else if (topicStr == topicOtaTrigger(id)) {
+            kind = ota_mqtt_pump::TopicKind::OtaTrigger;
+        }
+        (void)kind;
+        LOG_INFO("[MQTT] OTA-pump: ignorado topic=%s (solo command)\n", topic);
+        return;
     } else if (topicStr == topicConfig(id)) {
         _instance->handleConfig(doc);
     } else if (topicStr == topicCredentials(id)) {
@@ -355,24 +370,30 @@ void MqttManager::publishEvent(const char* state) {
 void MqttManager::publishHeartbeat(const char* firmwareVersion,
                                     uint32_t freeHeapBytes,
                                     uint32_t uptimeSeconds,
-                                    int configVersion) {
+                                    int configVersion,
+                                    const char* otaEligibility,
+                                    const char* const* otaReasons,
+                                    uint8_t otaReasonCount) {
     if (!_client.connected()) return;
 
-    JsonDocument doc;
-    doc["deviceId"]        = _mqttUser;
-    doc["timestamp"]       = getTimestamp();
-    doc["firmwareVersion"] = firmwareVersion;
-    doc["freeHeapBytes"]   = freeHeapBytes;
-    doc["uptimeSeconds"]   = uptimeSeconds;
-    doc["configVersion"]   = configVersion;
-    doc["ipAddress"]       = WiFi.localIP().toString();
-    // MAC se incluye en heartbeat para identificación de dispositivo — no es secreto
-    doc["macAddress"]      = WiFi.macAddress();
+    const String ts = getTimestamp();
+    const String ip = WiFi.localIP().toString();
+    const String mac = WiFi.macAddress();
 
-    char buf[384];
-    serializeJson(doc, buf, sizeof(buf));
+    char buf[OtaEligibility::kHeartbeatJsonCapacity];
+    size_t len = 0;
+    if (!OtaEligibility::fillHeartbeatJson(
+            buf, sizeof(buf), &len, _mqttUser, ts.c_str(), firmwareVersion,
+            freeHeapBytes, uptimeSeconds, configVersion, ip.c_str(), mac.c_str(),
+            otaEligibility, otaReasons, otaReasonCount)) {
+        LOG_INFO("[HB] Heartbeat JSON truncated — no publish\n");
+        return;
+    }
+
     _client.publish(topicHeartbeat(_mqttUser).c_str(), buf);  // QoS 0
-    LOG_INFO("[HB] Heartbeat v%d heap=%u\n", configVersion, freeHeapBytes);
+    LOG_INFO("[HB] Heartbeat v%d heap=%u ota=%s len=%u\n", configVersion,
+             freeHeapBytes, otaEligibility ? otaEligibility : "?",
+             static_cast<unsigned>(len));
 }
 
 // ─── handleCredentials ────────────────────────────────────────────────────────

@@ -124,14 +124,15 @@ export const envSchema = Joi.object({
     then: Joi.string().uri().required(),
     otherwise: Joi.string().uri().default('http://localhost:3001'),
   }),
-  // Tiempo de expiración del token de descarga OTA en minutos.
-  OTA_TOKEN_EXPIRY_MINUTES: Joi.number().integer().min(5).default(60),
+  // Tiempo de expiración del token de descarga OTA (minutos). T012: default 15;
+  // MUST ≤ OTA_MANIFEST_WINDOW_MINUTES (cap runtime en computeOtaDownloadDeadlines).
+  OTA_TOKEN_EXPIRY_MINUTES: Joi.number().integer().min(5).default(15),
   // Ventana de confirmación remota tras PENDING_CONFIRMATION (ADR-B1 §7 / T025).
   // Default 15 min. timed_out ≠ rollback garantizado.
   OTA_REMOTE_CONFIRM_TIMEOUT_MINUTES: Joi.number().integer().min(1).default(15),
   // Intervalo del watchdog que marca timed_out (mín. 10 s; default 60 s).
   OTA_CONFIRM_WATCHDOG_INTERVAL_MS: Joi.number().integer().min(10_000).default(60_000),
-  // Manifest firmado (023 T032): ventana issuedAt→expiresAt (ADR-B1 §7: 15 min).
+  // Manifest firmado (023 T032 / T012): ventana issuedAt→expiresAt = 15 min.
   OTA_MANIFEST_WINDOW_MINUTES: Joi.number().integer().min(1).default(15),
   OTA_MANIFEST_KEY_ID: Joi.string().default('root-test-1'),
   OTA_MANIFEST_CHANNEL: Joi.string().default('stable'),
@@ -141,6 +142,19 @@ export const envSchema = Joi.object({
   OTA_MANIFEST_PRIVATE_KEY_FILE: Joi.string().optional(),
   // Hosts permitidos en URL de descarga OTA (CSV). Fail-closed si vacío en deploy.
   OTA_DOWNLOAD_HOST_ALLOWLIST: Joi.string().default('localhost,127.0.0.1'),
+  // T052 — fan-out canary. Default false: sin dispatch hasta lab + invoke.
+  OTA_ROLLOUT_DISPATCH_ENABLED: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(false),
+  // Clave at-rest dedicada (hex 64 / base64 32 bytes).
+  // Obligatoria en production: rotar JWT no debe invalidar triggers sellados.
+  // En development/test: opcional → fallback HKDF(JWT_SECRET) solo lab local.
+  SECRETS_AT_REST_KEY: Joi.when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(32).required(),
+    otherwise: Joi.string().min(32).optional(),
+  }),
 
   // ── CORS ──────────────────────────────────────────────────────────────────
   // URL base del frontend. En producción es obligatoria y restringe CORS.

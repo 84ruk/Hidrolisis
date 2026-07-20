@@ -12,6 +12,7 @@ export default () => {
     JWT_SECRET: value.JWT_SECRET,
     JWT_ACCESS_EXPIRATION: value.JWT_ACCESS_EXPIRATION,
     JWT_REFRESH_EXPIRATION: value.JWT_REFRESH_EXPIRATION,
+    SECRETS_AT_REST_KEY: value.SECRETS_AT_REST_KEY as string | undefined,
     RESET_TOKEN_EXPIRATION_MINUTES: value.RESET_TOKEN_EXPIRATION_MINUTES,
     RESET_PASSWORD_BASE_URL: value.RESET_PASSWORD_BASE_URL || 'http://localhost:3000',
     COOKIE_SAME_SITE: value.COOKIE_SAME_SITE,
@@ -63,6 +64,8 @@ export default () => {
         | string
         | undefined,
       downloadHostAllowlist: value.OTA_DOWNLOAD_HOST_ALLOWLIST as string,
+      /** T052 — default false; cero fan-out hasta flag + invoke lab. */
+      rolloutDispatchEnabled: value.OTA_ROLLOUT_DISPATCH_ENABLED as boolean,
     },
     CONFIG_ACK_TIMEOUT_MS: value.CONFIG_ACK_TIMEOUT_MS,
     CONFIG_RETRY_INTERVAL_MS: value.CONFIG_RETRY_INTERVAL_MS,

@@ -1,4 +1,6 @@
 #include "OtaManager.h"
+#include "OtaEligibility.h"
+#include "OtaEligibilitySignals.h"
 #include "OtaRemoteConfirmStore.h"
 #include "OtaManifestVerify.h"
 #include "OtaManifestCanonical.h"
@@ -6,6 +8,9 @@
 #include "OtaRootPublicKeyProvider.h"
 #include "OtaConfirmedStateStore.h"
 #include "OtaHttpsAllowlist.h"
+#include "../actuators/Heater.h"
+#include "../actuators/DosingPump.h"
+#include "../state_machine/ReactorFSM.h"
 #include "../mqtt/MqttManager.h"
 #include "../mqtt/topics.h"
 #include <HTTPClient.h>
@@ -23,9 +28,48 @@
 // Tamaño del buffer de descarga. 4 KB es razonable para ESP32 con heap limitado.
 static constexpr size_t OTA_CHUNK_SIZE = 4096;
 
-// Timeout HTTP para la descarga del firmware (ms). 60 s es conservador para
-// firmwares de ~1.9 MB sobre WiFi doméstico.
+// Timeout HTTP: conexión/inactividad entre lecturas (T012 / OTA_TIMEOUTS_T012.md).
+// NO es techo total de descarga — firmwares ~1–2 MB en WiFi lento siguen OK si hay progreso.
 static constexpr int OTA_HTTP_TIMEOUT_MS = 60000;
+
+void OtaManager::setEligibilitySources(ReactorFSM* fsm,
+                                       Heater* heater,
+                                       DosingPump* pump) {
+    _fsm = fsm;
+    _heater = heater;
+    _pump = pump;
+}
+
+bool OtaManager::passEligibilityGateOrSkip(const char* updateId) {
+    // T044/T048: misma política compile-time que el heartbeat (deriveFromSources).
+    const OtaEligibility::Result result = OtaEligibility::deriveFromSources(
+        _fsm, _heater, _pump, _runtimeReady);
+    if (result.value == OtaEligibility::Value::Idle) {
+        return true;
+    }
+
+    const char* detail = "edge_state_unknown";
+    if (result.reasonCount > 0) {
+        detail = OtaEligibility::reasonWire(result.reasons[0]);
+    }
+    LOG_INFO("[OTA] Gate local skip — detail=%s\n", detail);
+    publishStatus(updateId, "skipped", detail);
+    return false;
+}
+
+/**
+ * T049: drena MQTT en modo commands-only.
+ * No despacha config/credentials/ota → no reentra handleTrigger ni muta
+ * sensorMode mid-session. START/STOP sí actualizan FSM/actuadores antes del gate.
+ */
+void OtaManager::pumpMqtt() {
+    if (_mqtt == nullptr) {
+        return;
+    }
+    _mqtt->setOtaPumpIngress(true);
+    _mqtt->loop();
+    _mqtt->setOtaPumpIngress(false);
+}
 
 // ─── Boot confirmation / rollback (023-B1b / B1c) ─────────────────────────────
 
@@ -248,6 +292,16 @@ static bool otaTimeValidAndNowIso(char* nowIso, size_t nowIsoCap) {
 void OtaManager::handleTrigger(const JsonDocument& doc) {
     const char* url = doc["url"] | "";
     const char* signature = doc["signature"] | "";
+    const char* updateIdHint = doc["updateId"] | "";
+
+    // T049: anti-reentrada — pumpMqtt puede reentregar ota/trigger mid-download.
+    if (_otaSession.inProgress()) {
+        LOG_INFO("[OTA] Trigger rechazado — sesión OTA en curso (no reentrada)\n");
+        if (updateIdHint[0] != '\0') {
+            publishStatus(updateIdHint, "skipped", "ota_in_progress");
+        }
+        return;
+    }
 
     ota_manifest::ManifestFields fields{};
     if (!ota_manifest::extractFieldsFromTrigger(doc, &fields)) {
@@ -353,17 +407,26 @@ void OtaManager::handleTrigger(const JsonDocument& doc) {
         return;
     }
 
-    publishStatus(fields.updateId, "downloading");
+    // Poseer sesión solo durante download/apply (validaciones previas no bloquean).
+    if (!_otaSession.tryEnter()) {
+        LOG_INFO("[OTA] Trigger rechazado — carrera al entrar sesión OTA\n");
+        publishStatus(fields.updateId, "skipped", "ota_in_progress");
+        return;
+    }
+    {
+        ota_session::ScopedEnter hold(_otaSession);
+        publishStatus(fields.updateId, "downloading");
 
-    const bool ok = downloadAndApply(
-        url,
-        fields.sha256,
-        fields.updateId,
-        fields.sizeBytes,
-        static_cast<uint32_t>(fields.versionInt));
+        const bool ok = downloadAndApply(
+            url,
+            fields.sha256,
+            fields.updateId,
+            fields.sizeBytes,
+            static_cast<uint32_t>(fields.versionInt));
 
-    if (!ok) {
-        LOG_INFO("[OTA] Proceso OTA fallido — firmware anterior intacto\n");
+        if (!ok) {
+            LOG_INFO("[OTA] Proceso OTA fallido — firmware anterior intacto\n");
+        }
     }
 }
 
@@ -395,6 +458,19 @@ static bool otaFinishDownload(HTTPClient& http,
 
     LOG_INFO("[OTA] Descargando %d bytes...\n", contentLength);
 
+    // Ventana TOCTOU: tras status "downloading", permitir START→PRECHECK vía MQTT
+    // antes de Update.begin (OTA corre dentro del callback MQTT y bloquea el loop).
+    for (int i = 0; i < 150; ++i) {
+        self->pumpMqtt();
+        delay(10);
+    }
+
+    // T044: revalidación local inmediatamente antes de Update.begin (T014 §4).
+    if (!self->passEligibilityGateOrSkip(updateId)) {
+        http.end();
+        return false;
+    }
+
     if (!Update.begin(contentLength, U_FLASH)) {
         LOG_INFO("[OTA] Error al iniciar Update: %s\n", Update.errorString());
         http.end();
@@ -420,6 +496,17 @@ static bool otaFinishDownload(HTTPClient& http,
     int lastPct = -1;
 
     while (http.connected() && written < contentLength) {
+        self->pumpMqtt();
+        // Revalidación continua: proceso iniciado mid-download → abort sin apply.
+        if ((written % (OTA_CHUNK_SIZE * 8)) < OTA_CHUNK_SIZE) {
+            if (!self->passEligibilityGateOrSkip(updateId)) {
+                Update.abort();
+                http.end();
+                mbedtls_sha256_free(&sha256ctx);
+                return false;
+            }
+        }
+
         const size_t available = stream->available();
         if (available == 0) {
             delay(1);

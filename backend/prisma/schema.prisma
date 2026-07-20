@@ -121,6 +121,7 @@ model Tenant {
   lots               ReactorLot[]
   operationalAlerts  OperationalAlert[]
   auditLogs          AuditLog[]
+  otaRollouts        OtaRollout[]
 
   @@index([status])
   @@map("tenants")
@@ -290,6 +291,14 @@ model Device {
   appliedFirmwareVersion String?   @map("applied_firmware_version")
   lastOtaAt              DateTime? @map("last_ota_at")
   otaFailureCount        Int       @default(0) @map("ota_failure_count")
+
+  // ── OTA eligibility snapshot (023 T042 / T014) ────────────────────────────────
+  /// Último otaEligibility reportado por el edge: idle | active | unknown.
+  otaEligibility           String?   @map("ota_eligibility")
+  /// Razones estables del snapshot (JSON string[]). idle ⇒ [].
+  otaEligibilityReasons    Json?     @map("ota_eligibility_reasons")
+  /// Hora servidor al recibir un snapshot válido (nunca RTC del ESP32).
+  otaEligibilityReceivedAt DateTime? @map("ota_eligibility_received_at")
 
   // ── Config sync ──────────────────────────────────────────────────────────────
   /// Versión de config que el device confirmó via ACK.
@@ -469,8 +478,100 @@ model FirmwareRelease {
 
   assignedDevices Device[]
   deployments     OtaDeployment[]
+  rollouts        OtaRollout[]
 
   @@map("firmware_releases")
+}
+
+/// 023 T051 — Rollout canary (control plane). Lista objetivo congelada al create.
+enum OtaRolloutStatus {
+  DRAFT
+  RUNNING
+  PAUSED
+  BLOCKED
+  COMPLETED
+  CANCELLED
+}
+
+enum OtaRolloutWave {
+  W0
+  W1
+  W2
+}
+
+/// T052 — outbox de despacho por membership (claim durable).
+enum OtaDispatchState {
+  PENDING
+  CLAIMED
+  PUBLISHED
+  SKIPPED
+}
+
+model OtaRollout {
+  id         String @id @default(cuid())
+  /// Obligatorio. Nunca null — SUPERADMIN debe elegir tenant (no rollout “global”).
+  /// Unique parcial SQL: a lo sumo un status=RUNNING por tenant_id.
+  tenantId   String @map("tenant_id")
+  tenant     Tenant @relation(fields: [tenantId], references: [id])
+  firmwareId String @map("firmware_id")
+  firmware   FirmwareRelease @relation(fields: [firmwareId], references: [id])
+
+  /// canary | stable (recovery channel no implica downgrade — T015).
+  channel String @default("canary")
+
+  status      OtaRolloutStatus @default(DRAFT)
+  /// Wave autorizada para envío futuro (promote manual avanza).
+  currentWave OtaRolloutWave  @default(W0) @map("current_wave")
+  maxInFlight Int             @default(1) @map("max_in_flight")
+
+  /// Snapshot inmutable: deviceId[] ordenado.
+  targetDeviceIds Json @map("target_device_ids")
+  /// Subconjunto lab ⊆ target (puede ser []).
+  w0DeviceIds     Json @map("w0_device_ids")
+
+  blockedReason String? @map("blocked_reason")
+  createdBy     String? @map("created_by")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  memberships OtaRolloutMembership[]
+  deployments OtaDeployment[]
+
+  @@index([tenantId, status])
+  @@index([firmwareId])
+  @@map("ota_rollouts")
+}
+
+/// Un device participa una sola vez por rollout.
+model OtaRolloutMembership {
+  id        String         @id @default(cuid())
+  rolloutId String         @map("rollout_id")
+  rollout   OtaRollout     @relation(fields: [rolloutId], references: [id], onDelete: Cascade)
+  deviceId  String         @map("device_id")
+  wave      OtaRolloutWave
+  ordinal   Int
+  /// Exclusión humana auditada (no auto-retry GATE_SKIPPED).
+  excluded  Boolean @default(false)
+
+  deploymentId String?        @unique @map("deployment_id")
+  deployment   OtaDeployment? @relation(fields: [deploymentId], references: [id])
+
+  /// T052 outbox: PENDING → CLAIMED → PUBLISHED | SKIPPED.
+  dispatchState   OtaDispatchState @default(PENDING) @map("dispatch_state")
+  claimId         String?   @map("claim_id")
+  claimedAt       DateTime? @map("claimed_at")
+  claimLeaseUntil DateTime? @map("claim_lease_until")
+
+  /// Set when dispatchState=PUBLISHED (MQTT publish API OK + stamp).
+  triggerPublishedAt DateTime? @map("trigger_published_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([rolloutId, deviceId])
+  @@index([rolloutId, wave])
+  @@index([rolloutId, dispatchState])
+  @@map("ota_rollout_memberships")
 }
 
 /// Registro de un despliegue OTA a un dispositivo específico.
@@ -493,6 +594,18 @@ model OtaDeployment {
   /// Mensaje adicional del device (ej: razón de error).
   detail      String?
 
+  /// Trigger MQTT sellado (AES-256-GCM). Contiene url+token — NUNCA plaintext.
+  triggerPayloadSealed String? @map("trigger_payload_sealed")
+  /// expiresAt del manifest (no secreto) — gate de replay sin unseal.
+  manifestExpiresAt DateTime? @map("manifest_expires_at")
+  /// Bridge T052 post-commit: null = pendiente si terminal+rolloutId.
+  rolloutBridgeAppliedAt DateTime? @map("rollout_bridge_applied_at")
+
+  /// 023 T051 — enlace opcional a rollout canary.
+  rolloutId String?     @map("rollout_id")
+  rollout   OtaRollout? @relation(fields: [rolloutId], references: [id])
+  membership OtaRolloutMembership?
+
   deployedAt  DateTime  @default(now()) @map("deployed_at")
   /// Inicio de ventana confirmación remota (status → PENDING_CONFIRMATION).
   pendingConfirmationAt DateTime? @map("pending_confirmation_at")
@@ -501,5 +614,6 @@ model OtaDeployment {
   @@index([deviceId])
   @@index([status])
   @@index([status, pendingConfirmationAt])
+  @@index([rolloutId])
   @@map("ota_deployments")
 }

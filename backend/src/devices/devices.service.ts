@@ -11,18 +11,14 @@ import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { MqttService } from '../mqtt/mqtt.service';
 import { ReactorGateway } from '../reactor/reactor.gateway';
-import {
-  MQTT_EVENTS,
-  HeartbeatPayload,
-  ConfigAckPayload,
-  CredentialsAckPayload,
-  OtaStatusPayload,
-} from '../mqtt/mqtt.types';
+import { MQTT_EVENTS, HeartbeatPayload, ConfigAckPayload, CredentialsAckPayload } from '../mqtt/mqtt.types';
 import {
   isOtaDeployFailureCount,
+  isOtaDeployInFlight,
   isOtaDeploySuccess,
   mapDeviceOtaStatusPayload,
 } from '../ota/ota-deploy-status.machine';
+import type { OtaApplyStatusResult } from '../ota/ota.service';
 import { UpdateDeviceConfigDto } from './dto/update-device-config.dto';
 import { RegisterDeviceDto } from './dto/register-device.dto';
 import {
@@ -41,11 +37,13 @@ import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'crypto';
 import { signClaimToken, isClaimSecretConfigured } from '../provision/claim-token.utils';
 import { assertTenantAccess } from '../common/utils/tenant.utils';
-import { computeDeviceStatus } from './device-status.utils';
+import { computeDeviceStatus, resolvePresenceStatus } from './device-status.utils';
 import {
   DeviceUpdateHeartbeatDebounceStore,
   resolveHeartbeatDeviceUpdate,
 } from './device-update-heartbeat.policy';
+import { parseOtaEligibilityFromHeartbeat } from '../ota/ota-eligibility-gate';
+import { PerDeviceAsyncQueue } from '../common/per-device-async-queue';
 
 // Charset sin caracteres ambiguos (0/O, 1/I/L) para códigos legibles por humanos
 const PROVISION_CODE_CHARSET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // 31 chars
@@ -93,6 +91,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     private readonly emqx: EmqxApiService,
     private readonly mosquittoLocal: MosquittoLocalService,
     private readonly gateway: ReactorGateway,
+    private readonly deviceQueue: PerDeviceAsyncQueue,
   ) {}
 
   onModuleInit(): void {
@@ -123,7 +122,14 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
    */
   @OnEvent(MQTT_EVENTS.HEARTBEAT)
   async onHeartbeat(payload: HeartbeatPayload): Promise<void> {
-    const { deviceId, macAddress, configVersion: deviceConfigVer, ...rest } = payload;
+    const {
+      deviceId,
+      macAddress,
+      configVersion: deviceConfigVer,
+      otaEligibility: rawEligibility,
+      otaEligibilityReasons: rawReasons,
+      ...rest
+    } = payload;
 
     // ── Detección de conflicto MAC ────────────────────────────────────────────
     if (macAddress) {
@@ -152,8 +158,25 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       include: { config: true },
     });
 
-    // ── Upsert del device ─────────────────────────────────────────────────────
+    // ── Snapshot OTA (T042): válido → write; ausente/inválido → clear inmediato ─
+    const parsedSnap = parseOtaEligibilityFromHeartbeat({
+      otaEligibility: rawEligibility,
+      otaEligibilityReasons: rawReasons,
+    });
     const now = new Date();
+    const snapshotFields = parsedSnap.ok
+      ? {
+          otaEligibility: parsedSnap.eligibility,
+          otaEligibilityReasons: parsedSnap.reasons,
+          otaEligibilityReceivedAt: now,
+        }
+      : {
+          otaEligibility: null,
+          otaEligibilityReasons: Prisma.DbNull,
+          otaEligibilityReceivedAt: null,
+        };
+
+    // ── Upsert del device ─────────────────────────────────────────────────────
     const device = await this.prisma.device.upsert({
       where:  { deviceId },
       create: {
@@ -166,6 +189,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         freeHeapBytes:   rest.freeHeapBytes   ?? null,
         uptimeSeconds:   rest.uptimeSeconds   ?? null,
         ipAddress:       rest.ipAddress       ?? null,
+        ...snapshotFields,
       },
       update: {
         lastSeenAt:      now,
@@ -174,6 +198,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         freeHeapBytes:   rest.freeHeapBytes   ?? undefined,
         uptimeSeconds:   rest.uptimeSeconds   ?? undefined,
         ipAddress:       rest.ipAddress       ?? undefined,
+        ...snapshotFields,
       },
       include: { config: true },
     });
@@ -200,6 +225,17 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       this.heartbeatDebounce.recordEmit(deviceId, now.getTime());
     }
 
+    // T047: reconciliar UPDATING sticky solo si aplica (misma cola por deviceId).
+    if (device.status === DeviceStatus.UPDATING) {
+      void this.deviceQueue
+        .enqueue(deviceId, () => this.reconcileStickyUpdating(deviceId))
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          this.logger.error(
+            `Sticky UPDATING reconcile failed device="${deviceId}": ${message}`,
+          );
+        });
+    }
     // ── Re-push de config si versión desincronizada ───────────────────────────
     if (!device.isAllowed || !device.config) return;
 
@@ -304,56 +340,170 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Procesa actualizaciones de estado OTA reportadas por el ESP32.
-   *
-   * En vuelo (downloading… / PENDING_CONFIRMATION vía rebooting)
-   *   → device.status = UPDATING
-   * Terminales success/confirmed / error/failed/rolled_back / skipped
-   *   → OFFLINE para que el heartbeat recalcule
+   * T047: mutación Device tras OTA status / watchdog (misma tx que el deployment).
+   * No emite WS — el coordinador emite post-commit.
    */
-  @OnEvent(MQTT_EVENTS.OTA_STATUS)
-  async onOtaStatus(payload: OtaStatusPayload): Promise<void> {
-    const { deviceId, updateId, status, firmwareVersion, detail } = payload;
-
-    const device = await this.prisma.device.findUnique({
-      where: { deviceId },
-      select: { id: true },
+  async applyOtaDeviceStatus(
+    tx: Prisma.TransactionClient,
+    input: {
+      deviceId: string;
+      updateId: string;
+      rawStatus: string;
+      detail?: string | null;
+      firmwareVersion?: string | null;
+      deployResult: OtaApplyStatusResult;
+      now?: Date;
+    },
+  ): Promise<(Device & { config: DeviceConfig | null }) | null> {
+    const now = input.now ?? new Date();
+    const device = await tx.device.findUnique({
+      where: { deviceId: input.deviceId },
+      select: { id: true, lastSeenAt: true, status: true },
     });
     if (!device) {
-      this.logger.warn(`OTA status recibido de device desconocido: ${deviceId}`);
-      return;
+      this.logger.warn(`OTA status recibido de device desconocido: ${input.deviceId}`);
+      return null;
     }
 
-    const mapped = mapDeviceOtaStatusPayload(status, detail);
+    const mapped = mapDeviceOtaStatusPayload(input.rawStatus, input.detail);
     const inProgress = [
       'DOWNLOADING',
       'VERIFYING',
       'APPLYING',
       'PENDING_CONFIRMATION',
     ].includes(mapped);
+
+    // Guardas alineadas al resultado del deployment
+    if (input.deployResult.kind === 'unknown_update') {
+      return null;
+    }
+    if (input.deployResult.kind === 'noop') {
+      if (
+        input.deployResult.reason === 'obsolete_non_terminal' ||
+        (input.deployResult.reason === 'terminal' && inProgress)
+      ) {
+        return null;
+      }
+      // noop por transición deployment no implica mutar Device en non-terminal tardío
+      if (inProgress) {
+        return null;
+      }
+    }
+
+    if (input.deployResult.kind === 'applied' && !input.deployResult.terminal && inProgress) {
+      // Si hay in-flight más nuevo, applyOtaStatus ya devolvió obsolete; aquí applied non-terminal
+    }
+
+    if (inProgress) {
+      if (
+        input.deployResult.kind === 'noop' &&
+        (input.deployResult.reason === 'terminal' ||
+          input.deployResult.reason === 'obsolete_non_terminal')
+      ) {
+        return null;
+      }
+      return tx.device.update({
+        where: { deviceId: input.deviceId },
+        data: { status: DeviceStatus.UPDATING },
+        include: { config: true },
+      });
+    }
+
+    // Terminal (o noop que no es in-progress): presencia-aware
     const isSuccess = isOtaDeploySuccess(mapped);
     const isFailCount = isOtaDeployFailureCount(mapped);
+    const presence = resolvePresenceStatus(device.lastSeenAt, now.getTime());
 
-    const updateData: Prisma.DeviceUpdateInput = inProgress
-      ? { status: DeviceStatus.UPDATING }
-      : {
-          status: DeviceStatus.OFFLINE, // heartbeat corregirá a ONLINE si sigue activo
-          ...(isSuccess && {
-            appliedFirmwareVersion: firmwareVersion ?? undefined,
-            lastOtaAt: new Date(),
-            otaFailureCount: 0,
-          }),
-          ...(isFailCount && { otaFailureCount: { increment: 1 } }),
-        };
+    // No aplicar terminal viejo si hay in-flight más nuevo (deployResult obsolete ya cubre non-terminal;
+    // para terminal de update viejo con in-flight nuevo: no pisar UPDATING)
+    if (input.deployResult.kind === 'noop' && input.deployResult.reason === 'obsolete_non_terminal') {
+      return null;
+    }
 
-    const updated = await this.prisma.device.update({
-      where: { deviceId },
-      data: updateData,
+    let firmwareVersion = input.firmwareVersion ?? undefined;
+    if (isSuccess && input.deployResult.kind === 'applied') {
+      const fw = await tx.firmwareRelease.findUnique({
+        where: { id: input.deployResult.firmwareId },
+        select: { version: true },
+      });
+      if (fw) firmwareVersion = fw.version;
+    }
+
+    return tx.device.update({
+      where: { deviceId: input.deviceId },
+      data: {
+        status: presence,
+        ...(isSuccess && {
+          appliedFirmwareVersion: firmwareVersion,
+          lastOtaAt: now,
+          otaFailureCount: 0,
+        }),
+        ...(isFailCount && { otaFailureCount: { increment: 1 } }),
+      },
       include: { config: true },
     });
+  }
 
-    this.gateway.emitDeviceUpdate(this.withComputedStatus(updated), 'ota');
-    this.logger.log(`OTA [${status}] de ${deviceId} (updateId: ${updateId.substring(0, 8)}...)`);
+  /**
+   * Watchdog TIMED_OUT → Device presencia-aware (sin incrementar failure).
+   */
+  async applyWatchdogDeviceStatus(
+    tx: Prisma.TransactionClient,
+    deviceId: string,
+    now: Date = new Date(),
+  ): Promise<(Device & { config: DeviceConfig | null }) | null> {
+    const device = await tx.device.findUnique({
+      where: { deviceId },
+      select: { id: true, lastSeenAt: true, status: true },
+    });
+    if (!device) return null;
+
+    const presence = resolvePresenceStatus(device.lastSeenAt, now.getTime());
+    return tx.device.update({
+      where: { deviceId },
+      data: { status: presence },
+      include: { config: true },
+    });
+  }
+
+  /** T047: UPDATING sticky → presencia si no hay OTA in-flight. */
+  async reconcileStickyUpdating(deviceId: string): Promise<void> {
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM devices WHERE device_id = ${deviceId} FOR UPDATE
+      `;
+
+      const device = await tx.device.findUnique({
+        where: { deviceId },
+        select: { status: true, lastSeenAt: true },
+      });
+      if (!device || device.status !== DeviceStatus.UPDATING) {
+        return null;
+      }
+
+      const latest = await tx.otaDeployment.findFirst({
+        where: { deviceId },
+        orderBy: { deployedAt: 'desc' },
+        select: { status: true },
+      });
+      if (latest && isOtaDeployInFlight(latest.status)) {
+        return null;
+      }
+
+      const presence = resolvePresenceStatus(device.lastSeenAt);
+      return tx.device.update({
+        where: { deviceId },
+        data: { status: presence },
+        include: { config: true },
+      });
+    });
+
+    if (updated) {
+      this.gateway.emitDeviceUpdate(this.withComputedStatus(updated), 'status_change');
+      this.logger.log(
+        `T047 reconcile sticky UPDATING → ${updated.status} device="${deviceId}"`,
+      );
+    }
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -923,6 +1073,15 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   // ──────────────────────────────────────────────────────────────────────────
   // Helpers privados
   // ──────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Emisión WS post-commit (T047). Llamado solo desde OtaStatusCoordinator.
+   */
+  emitDeviceUpdateAfterOta(
+    device: Device & { config: DeviceConfig | null },
+  ): void {
+    this.gateway.emitDeviceUpdate(this.withComputedStatus(device), 'ota');
+  }
 
   /**
    * Calcula el status en runtime desde lastSeenAt.

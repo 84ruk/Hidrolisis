@@ -27,7 +27,13 @@ import { AuditService } from '../audit/audit.service';
 import { getRequestMetadata } from '../audit/audit.utils';
 import type { UserResponse } from '../users/users.service';
 import { OtaService } from './ota.service';
-import { UploadFirmwareDto } from './dto/ota.dto';
+import { OtaRolloutService } from './ota-rollout.service';
+import { OtaRolloutDispatcher } from './ota-rollout.dispatcher';
+import { UploadFirmwareDto, CreateOtaRolloutDto, UnblockOtaRolloutDto } from './dto/ota.dto';
+import { PrismaService } from '../prisma/prisma.service';
+import { assertTenantAccessToDevice } from '../common/utils/reactor-tenant.utils';
+import { OTA_STATUS_GATE_SKIPPED } from './ota-deploy-status.machine';
+import { rolloutMutationAuditMetadata } from './ota-rollout-audit';
 
 // Tamaño máximo del binario de firmware: 2 MB (suficiente para ESP32 con partición min_spiffs)
 const MAX_FIRMWARE_SIZE_BYTES = 2 * 1024 * 1024;
@@ -37,8 +43,229 @@ const MAX_FIRMWARE_SIZE_BYTES = 2 * 1024 * 1024;
 export class OtaController {
   constructor(
     private readonly ota: OtaService,
+    private readonly rollouts: OtaRolloutService,
+    private readonly dispatcher: OtaRolloutDispatcher,
     private readonly audit: AuditService,
+    private readonly prisma: PrismaService,
   ) {}
+
+  // ── T051 Rollout control plane (antes de rutas :firmwareId) ─────────────────
+
+  @Post('rollouts')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @HttpCode(HttpStatus.CREATED)
+  async createRollout(
+    @Body() dto: CreateOtaRolloutDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    if (actor.role === Role.ADMIN && actor.tenantId !== dto.tenantId) {
+      throw new BadRequestException('tenant_scope_denied');
+    }
+    const created = await this.rollouts.create({
+      ...dto,
+      createdBy: actor.id,
+    });
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'ota.rollout.create',
+      entity: 'OtaRollout',
+      entityId: created.id,
+      metadata: rolloutMutationAuditMetadata(created, {
+        firmwareId: created.firmwareId,
+        targetCount: (created.targetDeviceIds as string[]).length,
+      }),
+      ipAddress,
+      userAgent,
+    });
+    return created;
+  }
+
+  @Get('rollouts/:rolloutId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  async getRollout(@Param('rolloutId') rolloutId: string) {
+    return this.rollouts.get(rolloutId);
+  }
+
+  @Post('rollouts/:rolloutId/start')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  async startRollout(
+    @Param('rolloutId') rolloutId: string,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const updated = await this.rollouts.start(rolloutId);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'ota.rollout.start',
+      entity: 'OtaRollout',
+      entityId: updated.id,
+      metadata: rolloutMutationAuditMetadata(updated),
+      ipAddress,
+      userAgent,
+    });
+    return updated;
+  }
+
+  @Post('rollouts/:rolloutId/pause')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  async pauseRollout(
+    @Param('rolloutId') rolloutId: string,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const updated = await this.rollouts.pause(rolloutId);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'ota.rollout.pause',
+      entity: 'OtaRollout',
+      entityId: updated.id,
+      metadata: rolloutMutationAuditMetadata(updated),
+      ipAddress,
+      userAgent,
+    });
+    return updated;
+  }
+
+  @Post('rollouts/:rolloutId/resume')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  async resumeRollout(
+    @Param('rolloutId') rolloutId: string,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const updated = await this.rollouts.resume(rolloutId);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'ota.rollout.resume',
+      entity: 'OtaRollout',
+      entityId: updated.id,
+      metadata: rolloutMutationAuditMetadata(updated),
+      ipAddress,
+      userAgent,
+    });
+    return updated;
+  }
+
+  @Post('rollouts/:rolloutId/promote')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  async promoteRollout(
+    @Param('rolloutId') rolloutId: string,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const updated = await this.rollouts.promote(rolloutId);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'ota.rollout.promote',
+      entity: 'OtaRollout',
+      entityId: updated.id,
+      metadata: rolloutMutationAuditMetadata(updated, {
+        currentWave: updated.currentWave,
+        maxInFlight: updated.maxInFlight,
+      }),
+      ipAddress,
+      userAgent,
+    });
+    return updated;
+  }
+
+  @Post('rollouts/:rolloutId/cancel')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  async cancelRollout(
+    @Param('rolloutId') rolloutId: string,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const updated = await this.rollouts.cancel(rolloutId);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'ota.rollout.cancel',
+      entity: 'OtaRollout',
+      entityId: updated.id,
+      metadata: rolloutMutationAuditMetadata(updated),
+      ipAddress,
+      userAgent,
+    });
+    return updated;
+  }
+
+  @Post('rollouts/:rolloutId/unblock')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  async unblockRollout(
+    @Param('rolloutId') rolloutId: string,
+    @Body() dto: UnblockOtaRolloutDto,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const updated = await this.rollouts.unblock(rolloutId, dto);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    await this.audit.log({
+      actor,
+      action: 'ota.rollout.unblock',
+      entity: 'OtaRollout',
+      entityId: updated.id,
+      metadata: rolloutMutationAuditMetadata(updated, {
+        target: dto.target,
+        reason: dto.reason,
+      }),
+      ipAddress,
+      userAgent,
+    });
+    return updated;
+  }
+
+  /**
+   * T052 — Un paso de despacho (lab). Default flag off → `{ outcome: dispatch_disabled }`.
+   * Sin cron; sin fan-out masivo hasta revisión de activación.
+   */
+  @Post('rollouts/:rolloutId/dispatch-next')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN)
+  async dispatchNext(
+    @Param('rolloutId') rolloutId: string,
+    @CurrentUser() actor: UserResponse,
+    @Req() req: Request,
+  ) {
+    const result = await this.dispatcher.dispatchNext(rolloutId);
+    const { ipAddress, userAgent } = getRequestMetadata(req);
+    if (result.outcome !== 'dispatch_disabled' && result.outcome !== 'noop') {
+      await this.audit.log({
+        actor,
+        action: 'ota.rollout.dispatch',
+        entity: 'OtaRollout',
+        entityId: rolloutId,
+        metadata: {
+          rolloutId,
+          outcome: result.outcome,
+          ...('deviceId' in result ? { deviceId: result.deviceId } : {}),
+          ...('updateId' in result ? { updateId: result.updateId } : {}),
+          ...('deploymentId' in result
+            ? { deploymentId: result.deploymentId }
+            : {}),
+          ...('claimId' in result ? { claimId: result.claimId } : {}),
+          ...('replay' in result ? { replay: result.replay } : {}),
+        },
+        ipAddress,
+        userAgent,
+      });
+    }
+    return result;
+  }
 
   // ──────────────────────────────────────────────────────────────────────────────
   // Upload — solo SUPERADMIN puede subir firmwares
@@ -164,18 +391,27 @@ export class OtaController {
     @CurrentUser() actor: UserResponse,
     @Req() req: Request,
   ) {
+    await assertTenantAccessToDevice(this.prisma, actor, deviceId);
+
     const result = await this.ota.deploy(firmwareId, deviceId, actor.id);
 
     const { ipAddress, userAgent } = getRequestMetadata(req);
+    const isGateSkipped = result.status === OTA_STATUS_GATE_SKIPPED;
     await this.audit.log({
       actor,
-      action: 'firmware.deploy',
+      action: isGateSkipped
+        ? 'firmware.deploy.gate_skipped'
+        : 'firmware.deploy',
       entity: 'OtaDeployment',
       entityId: result.deploymentId,
       metadata: {
         firmwareVersion: result.firmwareVersion,
         deviceId,
         updateId: result.updateId,
+        status: result.status,
+        ...(isGateSkipped && result.detail
+          ? { reason: result.detail }
+          : {}),
       },
       ipAddress,
       userAgent,
