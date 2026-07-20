@@ -1,8 +1,9 @@
 # T060 — Checklist requirements + release readiness (023-robust-ota)
 
-**Fecha:** 2026-07-19  
-**HEAD verificado:** `5cb86a8` (`feat(ota): add rollout recovery controls and observability`)  
-**Alcance:** solo lectura / documentación · **fuera de alcance:** W1/W2 · push · Secure Boot burn · flota productiva  
+**Fecha:** 2026-07-19
+**HEAD verificado:** `e3de9ca` (T012 cerrado; tramo Phase 4–6 + T012)
+**Alcance:** documentación de readiness · **fuera de alcance:** W1/W2 · Secure Boot burn · flota productiva
+**PR draft:** [PR_RELEASE_READINESS.md](./PR_RELEASE_READINESS.md)
 
 ---
 
@@ -17,7 +18,7 @@
 | ¿Migración productiva lista? | **NO** — ver §6.2 |
 | ¿Lab W0 canary cerrado? | **SÍ** — PASS (evidencia §4) |
 
-**Resumen:** la feature 023 tiene fases de impl acordadas (T001–T054 salvo residual T012) cerradas con evidencia. Eso **no** equivale a “planta lista” ni a rollout más allá de W0.
+**Resumen:** la feature 023 tiene fases de impl acordadas (T001–T054 + T012 + T060/T061) cerradas con evidencia. Eso **no** equivale a “planta lista” ni a rollout más allá de W0.
 
 ---
 
@@ -34,6 +35,8 @@ Merge-base con `main`: `9ba0f98` (PR #1 histórico). Tramo post-merge relevante 
 | `3c01a30` | Control plane + migración canary (T051) |
 | `9e0076e` | Dispatcher sealed outbox (T052) |
 | `5cb86a8` | Recovery runbook + observabilidad (T053/T054) |
+| `41b0e03` … `d1cd288` | T060/T061 release limits + links |
+| `e3de9ca` | T012 token ≤ manifest window |
 
 **No incluir en PR:** `.cursor/`, `000fail`, `ota-uploads/`, `manualservo.pdf`, migración ajena no aplicada `20260717000936_add_device_credential/` (si sigue untracked).
 
@@ -100,7 +103,7 @@ Otros labs de soporte (no sustituyen W0 canary): B1c rollback, signed OTA bitác
 | `OTA_DOWNLOAD_HOST_ALLOWLIST` | localhost | Hosts HTTPS allowlist reales |
 | `OTA_BASE_URL` / TLS | Lab | HTTPS obligatorio en prod paths |
 
-Evidencia de enforce: `env.schema.ts`, `sealed-secret.ts`, `env-secrets-at-rest.spec.ts`, `sealed-secret.spec.ts`.  
+Evidencia de enforce: `env.schema.ts`, `sealed-secret.ts`, `env-secrets-at-rest.spec.ts`, `sealed-secret.spec.ts`.
 `.env.example` documenta generación: `openssl rand -hex 32`.
 
 **Prohibido en logs/audit/HTTP:** blob sealed, URL con token, PEM privadas, passwords.
@@ -166,5 +169,5 @@ Tras este artefacto, `checklists/requirements.md` marca ítems de impl pendiente
 
 ## 9. Siguiente
 
-- **T061** — `AGENTS.md` / `T061_LIMITS.md`: 023 ≠ piloto/producción.
-- W1/W2: solo con OK humano nuevo + flag controlado + aislamiento de potencia.
+- Abrir PR solo con banner NO-GO: `PR_RELEASE_READINESS.md` (push pendiente de autorización).
+- W1/W2: solo con OK humano + más devices piloto + flag controlado + aislamiento de potencia.
